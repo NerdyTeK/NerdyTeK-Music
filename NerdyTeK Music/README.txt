@@ -1,0 +1,101 @@
+NerdyTeK Music  v1.4                               made by TeK / NerdyTeK
+==========================================================================
+A small music bar that floats on top of World of Warcraft, so you never
+have to tab out. It drives the player you already use - Spotify, Apple
+Music (the PC app) or VLC - so your own playlists stay where they are.
+A little dude with headphones dances on it while your music plays.
+
+NEW IN 1.4
+  - Covers from Apple Music show again (a mistake in 1.3 threw every one
+    away just after it was read). When Apple Music sends no cover or no
+    song length, the bar finds them in Apple's free iTunes search by the
+    song's name and artist (gear > "Find missing covers and song lengths
+    online" turns that off).
+  - The line under the bar no longer vanishes. The bar keeps its own clock:
+    it counts while the music plays, holds while it is paused, and only
+    listens to the player when it says something new and believable. A
+    little dot rides the end of the line.
+  - Song names too long for the bar scroll along, wait, and come back.
+  - A new song pops its cover in and slides its name in. Buttons squeeze
+    when pressed.
+  - Animated border (gear > MOTION): Glow (breathes while music plays),
+    Spinning colour, or Rainbow.
+  - The settings window scrolls if your screen is not tall enough.
+
+WHY IT IS NOT AN ADDON
+  Blizzard does not let addons talk to other programs at all. So this is a
+  tiny Windows program that sits ON TOP of the game window instead. It
+  never touches the game, never reads it and never presses anything in it.
+  Clicking the bar does not take the keyboard away from WoW.
+
+START IT
+  Double-click  "Start NerdyTeK Music.cmd".
+  (Windows may ask once whether to run it: it is a plain PowerShell script
+  you can open in Notepad and read.)
+  To start it with Windows: gear > "Start with Windows".
+
+IN WOW
+  Game Menu > Options > Graphics > Display Mode:  Windowed (Fullscreen).
+  Plain "Fullscreen" draws over everything, so the bar could not be seen.
+
+THE BAR
+  dancer | cover (your TeK logo when there is none) | player, song, artist | shuffle  prev  play  next  repeat | gear
+  and a thin line under it for how far into the song you are (hover it
+  for the time). If the player never says how long the song is, the line
+  stays faint and full and the tooltip shows the time so far.
+  - Drag it from anywhere that is not a button. It remembers the spot.
+    Or Ctrl+Alt+Shift + arrow keys move it without the mouse.
+  - It goes see-through when the mouse is not on it.
+  - X on the bar closes it. Right-click the bar for a menu (settings,
+    hide, move, close). There is also a NerdyTeK icon by the clock:
+    click it to show / hide the bar, right-click it for the same menu.
+  - The player it follows (Auto, Spotify, Apple Music, VLC) is in the
+    gear. Auto follows whatever Windows says is playing - the Apple
+    Music app from the Microsoft Store works that way.
+
+THE GEAR (SETTINGS) - everything is here, nothing needs typing
+  Look        Theme: the same eight as the NerdyTeK addons (Horde,
+              Alliance, Forsaken, Goblin, Void, Forest, Frost, Graphite)
+              or "Player colours" (green for Spotify, red for Apple Music,
+              orange for VLC). Size: small, normal, large.
+              Who dances: the little dude, dancing bars, your animated
+              TeK logo, YOUR OWN picture / GIF / short video (press
+              "Choose my own..."), or nobody. It moves while music plays.
+              How see-through it is. Cover, progress line, shuffle/repeat
+              buttons on or off.
+  Customize   Your own colour (swatches, or type one like #FF8800) for
+              the border, the dude, the bars and the progress line; how
+              solid the background is; round, soft or square corners;
+              the border on or off; the artist line on or off.
+  When        Pop up for 5 seconds when the song changes (even when you
+              hid it), hide when nothing is playing, lock it in place.
+  Where       Six buttons: top left / middle / right, bottom left /
+              middle / right.
+  Player      Which player it controls, hotkeys on or off, start with
+              Windows.
+  VLC         The web remote password (see below).
+  Buttons     Open the log, open the settings folder, back to default,
+              close NerdyTeK Music.
+
+HOTKEYS (they work while you are in the game)
+  Ctrl+Alt+Space   play / pause   (Ctrl+Alt+P does the same - handy
+                   when another program already uses Space)
+  Ctrl+Alt+Right   next song            Ctrl+Alt+Left   previous song
+  Ctrl+Alt+Up      volume up            Ctrl+Alt+Down   volume down
+  Ctrl+Alt+M       hide / show the bar
+  Ctrl+Alt+Shift + arrows   move the bar
+  (Volume is the Windows volume. If your keyboard has media keys, they
+  work in the game too.)
+
+VLC
+  Plain VLC does not tell other programs whether it is paused, so the
+  play / pause button cannot follow it. One click fixes that:
+    gear > "Set up VLC for me", then close VLC and open it again.
+  (It switches on VLC's own web remote with a password only your PC
+  knows, and keeps a copy of VLC's settings file as
+  vlcrc.nerdytek-backup.) After that, play / pause, shuffle, repeat
+  and the progress line follow VLC exactly.
+
+IF SOMETHING IS WRONG
+  Gear > "Open the log", and attach that file to a GitHub issue.
+  (It is %APPDATA%\NerdyTeK\music.log ; settings are music.json there.)

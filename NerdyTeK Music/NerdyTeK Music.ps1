@@ -1,0 +1,1566 @@
+# NerdyTeK Music - a small music bar that floats on top of World of Warcraft (or anything else).
+# Made by TeK / NerdyTeK.
+#
+# Plays nothing itself: it drives the player you already use - Spotify, Apple Music, or VLC - so your
+# playlists stay where they are. Previous / play-pause / next, shuffle and repeat, what is playing, the cover,
+# how far into the song you are, and hotkeys that work while the game has the keyboard:
+#
+#   Ctrl+Alt+Space   play / pause         Ctrl+Alt+Right   next          Ctrl+Alt+Left   previous
+#   Ctrl+Alt+Up      volume up            Ctrl+Alt+Down    volume down   Ctrl+Alt+M      show / hide the bar
+#
+# The gear on the bar opens the settings: the same eight themes as the NerdyTeK addons (or the colours of
+# the player you are using), size, see-through, cover, progress bar, shuffle/repeat buttons, pop-up when the
+# song changes, hide when nothing plays, lock in place, where on screen, hotkeys, start with Windows, VLC.
+#
+# It never touches the game: it is its own little window. Clicking the bar does not take the keyboard away
+# from WoW. Use WoW's "Windowed (Fullscreen)" display mode so the bar can sit on top of it.
+#
+# Settings and a log are kept in %APPDATA%\NerdyTeK\ (music.json, music.log).
+
+$ErrorActionPreference = 'Stop'
+$Dir = Join-Path $env:APPDATA 'NerdyTeK'
+if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
+$LogFile = Join-Path $Dir 'music.log'
+$CfgFile = Join-Path $Dir 'music.json'
+$Version = '1.4'
+$MediaDir = Join-Path $PSScriptRoot 'Media'
+
+function Log([string]$msg) {
+    try { Add-Content -Path $LogFile -Value ("{0:yyyy-MM-dd HH:mm:ss}  {1}" -f (Get-Date), $msg) } catch { }
+}
+Log "---- start $Version (PowerShell $($PSVersionTable.PSVersion))"
+
+# only one copy at a time
+$mutex = New-Object System.Threading.Mutex($false, 'Local\NerdyTeKMusic')
+if (-not $mutex.WaitOne(0)) { Log 'already running - this copy exits'; exit }
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.Drawing
+
+# --- settings --------------------------------------------------------------------------------------------
+$Defaults = [ordered]@{
+    x = -1; y = 40; source = 'auto'; vlcPassword = ''; vlcPort = 8080
+    theme = 'horde'; size = 'normal'; idleOpacity = 0.6
+    showCover = $true; showProgress = $true; showShuffle = $true
+    popOnChange = $true; hideWhenIdle = $false; locked = $false; hotkeys = $true; hidden = $false; dancer = 'dude'; dancerFile = ''
+    accent = ''; bgAlpha = 0.94; corners = 'round'; border = $true; showArtist = $true
+    scrollTitle = $true; animations = $true; borderFx = 'none'; lookupCovers = $true
+}
+$Cfg = New-Object psobject
+foreach ($k in $Defaults.Keys) { $Cfg | Add-Member -NotePropertyName $k -NotePropertyValue $Defaults[$k] }
+if (Test-Path $CfgFile) {
+    try {
+        $saved = Get-Content $CfgFile -Raw | ConvertFrom-Json
+        foreach ($p in $saved.PSObject.Properties) { $Cfg | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force }
+    } catch { Log "settings could not be read: $_" }
+}
+if ([int]$(if ($Cfg.PSObject.Properties['cfgVersion']) { $Cfg.cfgVersion } else { 0 }) -lt 3) {
+    $Cfg | Add-Member -NotePropertyName cfgVersion -NotePropertyValue 3 -Force
+    $Cfg.source = 'auto'
+}
+function Save-Cfg { try { $Cfg | ConvertTo-Json | Set-Content -Path $CfgFile } catch { Log "settings could not be saved: $_" } }
+
+# --- the bits of Windows that PowerShell cannot reach on its own -------------------------------------------
+Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public static class NtWin {
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+    public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
+    // a window that can be clicked without taking the keyboard from the game, and is not on the taskbar
+    public static void NoActivate(IntPtr h) {
+        int ex = GetWindowLong(h, -20);
+        SetWindowLong(h, -20, ex | 0x08000000 | 0x00000080);
+    }
+}
+
+// global hotkeys: a hidden window that hears WM_HOTKEY, on the same thread as the bar
+public class NtHotkeys : NativeWindow, IDisposable {
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mod, uint vk);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    public Action<int> OnPress;
+    int count = 0;
+    public NtHotkeys() { CreateHandle(new CreateParams()); }
+    public bool Add(int id, uint mod, uint vk) { count = Math.Max(count, id); return RegisterHotKey(Handle, id, mod | 0x4000, vk); }
+    public void Clear() { for (int i = 1; i <= count; i++) UnregisterHotKey(Handle, i); }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x0312 && OnPress != null) { try { OnPress(m.WParam.ToInt32()); } catch { } }
+        base.WndProc(ref m);
+    }
+    public void Dispose() { Clear(); DestroyHandle(); }
+}
+'@
+
+# --- themes: the same eight as the NerdyTeK addons, plus the colours of the player you are using ------------
+#   bg, card (buttons), hover, accent (border, progress), gold (the small line), text, dim
+$Themes = [ordered]@{
+    horde    = @{ name = 'Horde';    bg = '#0F0D0D'; card = '#2A2223'; hover = '#662E2B'; accent = '#FF4D4D'; gold = '#FFD12E'; text = '#F5F0E6'; dim = '#B8ADA3' }
+    alliance = @{ name = 'Alliance'; bg = '#0D0E13'; card = '#1F2433'; hover = '#334D80'; accent = '#5B9BFF'; gold = '#F5D166'; text = '#EDF2FC'; dim = '#ADB5C7' }
+    forsaken = @{ name = 'Forsaken'; bg = '#0B0F0D'; card = '#1C2620'; hover = '#36613F'; accent = '#7AE06A'; gold = '#B8FF9E'; text = '#E6F7E6'; dim = '#A8C2AD' }
+    goblin   = @{ name = 'Goblin';   bg = '#0F0E0A'; card = '#29251A'; hover = '#66591F'; accent = '#FFD633'; gold = '#FFD633'; text = '#FAF2D6'; dim = '#C7BD99' }
+    void     = @{ name = 'Void';     bg = '#0F0B14'; card = '#241C30'; hover = '#5C388A'; accent = '#B37DFF'; gold = '#D6A8FF'; text = '#F2EBFC'; dim = '#BDADD1' }
+    forest   = @{ name = 'Forest';   bg = '#0B110B'; card = '#1C281B'; hover = '#3D6B38'; accent = '#8FCB5A'; gold = '#DBEB73'; text = '#EDFAE0'; dim = '#B3C7A3' }
+    frost    = @{ name = 'Frost';    bg = '#0B0F14'; card = '#1A2430'; hover = '#33638C'; accent = '#66C8FF'; gold = '#B3EBFF'; text = '#EDF7FF'; dim = '#ADC2D1' }
+    graphite = @{ name = 'Graphite'; bg = '#121214'; card = '#25262B'; hover = '#575C6B'; accent = '#C8C8D2'; gold = '#E6E6F0'; text = '#F2F4FA'; dim = '#B3B5C2' }
+    player   = @{ name = 'Player colours (changes with the player)' }
+}
+# the "player colours" theme: the accent follows whatever is playing
+$PlayerAccent = @{ spotify = '#1ED760'; apple = '#FA2D48'; vlc = '#FF8800'; other = '#FFD12E' }
+$Sizes = [ordered]@{ small = 0.85; normal = 1.0; large = 1.25 }
+$Dancers = [ordered]@{ dude = 'The little dude'; bars = 'Dancing bars'; tek = 'My TeK logo (animated)'; mine = 'My own picture, GIF or video'; none = 'Nobody' }
+$Corners = [ordered]@{ round = 18; soft = 10; square = 3 }
+$BorderFxs = [ordered]@{ none = 'Off'; glow = 'Glow (pulses while music plays)'; spin = 'Spinning colour'; rainbow = 'Rainbow' }
+$Swatches = [ordered]@{ '' = 'Theme'; '#FF4D4D' = 'Red'; '#FF8A1F' = 'Orange'; '#FFD12E' = 'Gold'; '#5BE05B' = 'Green'; '#3FD6E0' = 'Cyan'; '#5B9BFF' = 'Blue'; '#B37DFF' = 'Purple'; '#FF6FB5' = 'Pink'; '#F2F2F2' = 'White' }
+
+# --- the helper that talks to the players -----------------------------------------------------------------
+# Everything that asks Windows' media controls or VLC something runs on its OWN thread. The bar only reads
+# the answers. (1.2 asked from the bar's own thread: when Windows was slow to answer, the bar froze and
+# stopped following play / pause until it was restarted.)
+$Shared = [hashtable]::Synchronized(@{
+    stop = $false; source = [string]$Cfg.source; vlcPassword = [string]$Cfg.vlcPassword; vlcPort = [int]$Cfg.vlcPort
+    logFile = $LogFile; state = $null; art = $null; lookup = [bool]$Cfg.lookupCovers; extra = $null
+    cmds = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
+})
+$WorkerScript = @'
+$ErrorActionPreference = 'Stop'
+function WLog([string]$m) { try { Add-Content -Path $Shared.logFile -Value ("{0:yyyy-MM-dd HH:mm:ss}  [player] {1}" -f (Get-Date), $m) } catch { } }
+$script:Smtc = $null
+$script:AsTaskOp = $null
+function Await($op, [Type]$type, [int]$ms = 3000) {
+    $t = $script:AsTaskOp.MakeGenericMethod($type).Invoke($null, @($op))
+    if (-not $t.Wait($ms)) { throw 'Windows did not answer in time' }
+    $t.Result
+}
+function Init-Smtc {
+    try {
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $null = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+        $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
+        $script:AsTaskOp = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+            $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
+        $script:Smtc = Await ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+        WLog 'Windows media controls: ready'
+    } catch { WLog "Windows media controls not available: $_"; $script:Smtc = $null }
+}
+function Kind-Of([string]$appId) {
+    $a = $appId.ToLower()
+    if ($a -like '*spotify*') { return 'spotify' }
+    if ($a -like '*applemusic*' -or $a -like '*itunes*' -or $a -like '*appleinc*') { return 'apple' }
+    if ($a -like '*vlc*') { return 'vlc' }
+    return 'other'
+}
+function Get-Sessions {
+    $list = @()
+    if ($script:Smtc) { foreach ($x in $script:Smtc.GetSessions()) { $list += [pscustomobject]@{ kind = (Kind-Of $x.SourceAppUserModelId); session = $x } } }
+    ,$list
+}
+function Vlc-Running { [bool](Get-Process -Name vlc -ErrorAction SilentlyContinue) }
+function Vlc-Web([string]$query) {
+    if (-not $Shared.vlcPassword) { return $null }
+    $pair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':' + $Shared.vlcPassword))
+    $url = "http://127.0.0.1:$($Shared.vlcPort)/requests/status.json" + $(if ($query) { "?$query" } else { '' })
+    try { Invoke-RestMethod -Uri $url -Headers @{ Authorization = "Basic $pair" } -TimeoutSec 2 } catch { $null }
+}
+# which player: the one you picked, or (Auto) whatever Windows says is playing
+function Pick {
+    $all = Get-Sessions
+    $want = [string]$Shared.source
+    if ($want -ne 'auto') {
+        foreach ($x in $all) { if ($x.kind -eq $want) { return $x } }
+        if ($want -eq 'vlc' -and (Vlc-Running)) { return [pscustomobject]@{ kind = 'vlc'; session = $null } }
+        # the player you picked is not open: rather than show nothing, follow whatever IS playing
+    }
+    if ($script:Smtc) {
+        $cur = $script:Smtc.GetCurrentSession()
+        if ($cur) { return [pscustomobject]@{ kind = (Kind-Of $cur.SourceAppUserModelId); session = $cur } }
+    }
+    if ($all.Count -gt 0) { return $all[0] }
+    if (Vlc-Running) { return [pscustomobject]@{ kind = 'vlc'; session = $null } }
+    $null
+}
+function Read-Art($props) {
+    if (-not $props.Thumbnail) { return $null }
+    $ras = Await ($props.Thumbnail.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
+    try {
+        $size = [uint32]$ras.Size
+        if ($size -eq 0 -or $size -gt 8000000) { return $null }
+        $reader = [Windows.Storage.Streams.DataReader]::new($ras.GetInputStreamAt(0))
+        $null = Await ($reader.LoadAsync($size)) ([uint32])
+        $bytes = New-Object byte[] $size
+        $reader.ReadBytes($bytes)
+        # (1.3 called Dispose() here: Windows' stream objects do not have it in PowerShell, and the error
+        # threw away every cover just after it was read)
+        try { $null = $reader.DetachStream() } catch { }
+        return ,$bytes
+    } finally { try { $ras.Close() } catch { } }
+}
+
+# --- covers and song lengths the player does not give: Apple's public music search ------------------------
+# Apple Music's Windows app often hands Windows no cover and no song length. When that happens (and the
+# setting is on) the song's name and artist are looked up in Apple's free iTunes search - the same catalogue
+# Apple Music uses - and the cover and length from there are used. Asked once per song, without waiting:
+# the bar keeps following play / pause while the answer comes.
+$script:Http = $null
+$script:Look = $null
+$script:LookCache = @{}
+$script:LookWarned = $false
+function Init-Http {
+    try {
+        Add-Type -AssemblyName System.Net.Http
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $script:Http = New-Object System.Net.Http.HttpClient
+        $script:Http.Timeout = [TimeSpan]::FromSeconds(8)
+        $null = $script:Http.DefaultRequestHeaders.UserAgent.TryParseAdd('NerdyTeKMusic/1.4')
+    } catch { WLog "online lookup not available: $_"; $script:Http = $null }
+}
+function Plain([string]$t) {
+    $t = $t.ToLower()
+    $t = [regex]::Replace($t, '\s*[\(\[][^\)\]]*[\)\]]', '')
+    [regex]::Replace($t, '[^a-z0-9]', '')
+}
+function Start-Lookup([string]$key, [string]$title, [string]$artist, [bool]$needArt, [bool]$needLen) {
+    if (-not $Shared.lookup -or -not $title) { return }
+    if ($script:LookCache.ContainsKey($key)) {
+        $c = $script:LookCache[$key]
+        if ($needArt -and $c.bytes) { $Shared.art = @{ key = $key; bytes = $c.bytes; online = $true } }
+        $Shared.extra = @{ key = $key; len = $c.len }
+        return
+    }
+    if (-not $script:Http) { Init-Http }
+    if (-not $script:Http) { return }
+    # Apple Music writes "Artist - Album" (with a long dash) in the artist field: the artist is the first part
+    $who = ($artist -split [string][char]0x2014)[0]
+    $who = ($who -split ' - ')[0].Trim()
+    $term = [Uri]::EscapeDataString(("$title $who").Trim())
+    $url = "https://itunes.apple.com/search?media=music&entity=song&limit=8&term=$term"
+    try {
+        $script:Look = @{ key = $key; title = $title; who = $who; stage = 'search'; needArt = $needArt; needLen = $needLen
+                          task = $script:Http.GetStringAsync($url); started = [Environment]::TickCount }
+    } catch { WLog "lookup: $_"; $script:Look = $null }
+}
+function Step-Lookup {
+    $L = $script:Look
+    if (-not $L) { return }
+    if (-not $L.task.IsCompleted) {
+        if ([Environment]::TickCount - $L.started -gt 12000) { $script:Look = $null }
+        return
+    }
+    if ($L.task.IsFaulted -or $L.task.IsCanceled) {
+        if (-not $script:LookWarned) { $script:LookWarned = $true; WLog "online cover lookup failed (no internet, or blocked): $($L.task.Exception.InnerException.Message)" }
+        $script:LookCache[$L.key] = @{ len = 0; bytes = $null }
+        $script:Look = $null
+        return
+    }
+    if ($L.stage -eq 'search') {
+        $pick = $null
+        try {
+            $res = ($L.task.Result | ConvertFrom-Json).results
+            $want = Plain $L.title; $wantWho = Plain $L.who
+            foreach ($r in $res) { if ((Plain ([string]$r.trackName)) -eq $want -and (-not $wantWho -or (Plain ([string]$r.artistName)).Contains($wantWho) -or $wantWho.Contains((Plain ([string]$r.artistName))))) { $pick = $r; break } }
+            if (-not $pick) { foreach ($r in $res) { if ((Plain ([string]$r.trackName)) -eq $want) { $pick = $r; break } } }
+        } catch { WLog "lookup answer: $_" }
+        $len = $(if ($pick -and $pick.trackTimeMillis) { [double]$pick.trackTimeMillis / 1000.0 } else { 0 })
+        $script:LookCache[$L.key] = @{ len = $len; bytes = $null }
+        $Shared.extra = @{ key = $L.key; len = $len }
+        if ($pick -and $L.needArt -and $pick.artworkUrl100) {
+            $art = ([string]$pick.artworkUrl100) -replace '100x100bb', '300x300bb'
+            try { $L.task = $script:Http.GetByteArrayAsync($art); $L.stage = 'art'; $L.started = [Environment]::TickCount; return } catch { }
+        }
+        $script:Look = $null
+        return
+    }
+    if ($L.stage -eq 'art') {
+        $bytes = $L.task.Result
+        if ($bytes -and $bytes.Length -gt 0) {
+            $script:LookCache[$L.key].bytes = $bytes
+            # only if that song is still the one playing and the player has not sent its own cover since
+            if ($script:LastKey -eq $L.key -and (-not $Shared.art -or $Shared.art.key -ne $L.key -or -not $Shared.art.bytes)) {
+                $Shared.art = @{ key = $L.key; bytes = $bytes; online = $true }
+            }
+        }
+        if ($script:LookCache.Count -gt 300) { $script:LookCache = @{} }
+        $script:Look = $null
+    }
+}
+$script:LastKey = $null
+function Poll-Once {
+    $c = Pick
+    $st = @{ kind = 'none'; title = ''; artist = ''; playing = $false; pos = 0; len = 0; at = [Environment]::TickCount
+             shuffle = $false; repeat = 'None'; canShuffle = $false; canRepeat = $false; key = ''; note = ''; vlcWeb = $false; tlStamp = '' }
+    if (-not $c) { $Shared.state = $st; return }
+    $st.kind = $c.kind
+    if ($c.session) {
+        $s = $c.session
+        $props = Await ($s.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
+        $st.title = [string]$props.Title
+        $st.artist = (@($props.Artist, $props.AlbumTitle) | Where-Object { $_ }) -join '  -  '
+        $info = $s.GetPlaybackInfo()
+        $st.playing = ([string]$info.PlaybackStatus -eq 'Playing')
+        $st.shuffle = [bool]$info.IsShuffleActive
+        $st.repeat = [string]$info.AutoRepeatMode
+        $st.canShuffle = [bool]$info.Controls.IsShuffleEnabled
+        $st.canRepeat = [bool]$info.Controls.IsRepeatEnabled
+        try {
+            $tl = $s.GetTimelineProperties()
+            $pos = $tl.Position.TotalSeconds
+            if ($st.playing) { $pos += ([DateTimeOffset]::Now - $tl.LastUpdatedTime).TotalSeconds }
+            $st.pos = $pos; $st.len = ($tl.EndTime - $tl.StartTime).TotalSeconds
+            # when the player last said where it was: a new stamp means a real answer (or a seek)
+            $st.tlStamp = [string]$tl.LastUpdatedTime.UtcTicks + '/' + [string]$tl.Position.Ticks
+        } catch { }
+        $st.key = "$($props.Title)|$($props.Artist)"
+        if ($st.key -ne $script:LastKey) {
+            $script:LastKey = $st.key
+            $bytes = $null
+            try { $bytes = Read-Art $props } catch { WLog "cover: $_" }
+            $Shared.art = @{ key = $st.key; bytes = $bytes }
+            if (-not $bytes -or $st.len -le 0) { Start-Lookup $st.key $st.title ([string]$props.Artist) (-not $bytes) ($st.len -le 0) }
+        }
+    } else {
+        $w = Vlc-Web ''
+        if ($w) {
+            $m = $w.information.category.meta
+            $st.title = $(if ($m.title) { [string]$m.title } elseif ($m.filename) { [string]$m.filename } else { 'VLC' })
+            $st.artist = [string]$m.artist
+            $st.playing = ([string]$w.state -eq 'playing')
+            $st.pos = [double]$w.time; $st.len = [double]$w.length; $st.tlStamp = [string]$w.time
+            $st.shuffle = [bool]$w.random
+            $st.repeat = $(if ($w.repeat) { 'Track' } elseif ($w.loop) { 'List' } else { 'None' })
+            $st.canShuffle = $true; $st.canRepeat = $true; $st.vlcWeb = $true
+        } else {
+            $p = Get-Process -Name vlc -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | Select-Object -First 1
+            $t = $(if ($p) { $p.MainWindowTitle -replace ' - VLC media player$', '' } else { '' })
+            if ($t -eq 'VLC media player') { $t = '' }
+            $st.title = $(if ($t) { $t } else { 'VLC' })
+            $st.playing = $null          # plain VLC does not say whether it is paused
+            $st.note = $(if ($Shared.vlcPassword) { 'VLC web remote not answering - restart VLC' } else { 'Gear > Set up VLC for me: play / pause will follow VLC' })
+        }
+        $st.key = $st.title
+        if ($st.key -ne $script:LastKey) { $script:LastKey = $st.key; $Shared.art = @{ key = $st.key; bytes = $null } }
+    }
+    $st.at = [Environment]::TickCount
+    $Shared.state = $st
+    try { Step-Lookup } catch { WLog "lookup: $_"; $script:Look = $null }
+}
+function Do-Command([string]$what) {
+    try {
+        $c = Pick
+        if ($c -and $c.session) {
+            $s = $c.session
+            switch ($what) {
+                'toggle'  { $null = Await ($s.TryTogglePlayPauseAsync()) ([bool]) }
+                'next'    { $null = Await ($s.TrySkipNextAsync()) ([bool]) }
+                'prev'    { $null = Await ($s.TrySkipPreviousAsync()) ([bool]) }
+                'shuffle' { $null = Await ($s.TryChangeShuffleActiveAsync(-not [bool]$s.GetPlaybackInfo().IsShuffleActive)) ([bool]) }
+                'repeat'  {
+                    $now = [string]$s.GetPlaybackInfo().AutoRepeatMode
+                    $next = switch ($now) { 'List' { 'Track' } 'Track' { 'None' } default { 'List' } }
+                    $type = [Windows.Media.MediaPlaybackAutoRepeatMode, Windows.Media, ContentType = WindowsRuntime]
+                    $null = Await ($s.TryChangeAutoRepeatModeAsync([Enum]::Parse($type, $next))) ([bool])
+                }
+            }
+        } elseif ($c -and $c.kind -eq 'vlc' -and $Shared.vlcPassword -and (Vlc-Web '')) {
+            $q = @{ toggle = 'command=pl_pause'; next = 'command=pl_next'; prev = 'command=pl_previous'; shuffle = 'command=pl_random'; repeat = 'command=pl_loop' }[$what]
+            if ($q) { $null = Vlc-Web $q }
+        } else {
+            $vk = @{ toggle = 0xB3; next = 0xB0; prev = 0xB1 }[$what]
+            if ($vk) { [NtWin]::Key([byte]$vk) }
+        }
+    } catch { WLog "$what failed: $_" }
+}
+Init-Smtc
+$nextPoll = 0; $fails = 0
+while (-not $Shared.stop) {
+    $cmd = $null
+    while ($Shared.cmds.TryDequeue([ref]$cmd)) { Do-Command $cmd; $nextPoll = [Environment]::TickCount + 150 }
+    if ([Environment]::TickCount -ge $nextPoll) {
+        $nextPoll = [Environment]::TickCount + 500
+        try { Poll-Once; $fails = 0 }
+        catch {
+            $fails++
+            if ($fails -le 3 -or $fails % 20 -eq 0) { WLog "reading the player: $_" }
+            # something got stuck (a player restarted, Windows lost track): start over
+            if ($fails % 6 -eq 0) { Init-Smtc; $script:LastKey = $null }
+        }
+    }
+    Start-Sleep -Milliseconds 40
+}
+'@
+
+function Start-Worker {
+    $rs = [runspacefactory]::CreateRunspace()
+    $rs.ApartmentState = 'MTA'
+    $rs.ThreadOptions = 'ReuseThread'
+    $rs.Open()
+    $rs.SessionStateProxy.SetVariable('Shared', $Shared)
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($WorkerScript)
+    $script:WorkerPS = $ps
+    $script:WorkerHandle = $ps.BeginInvoke()
+}
+
+$Names = @{ spotify = 'Spotify'; apple = 'Apple Music'; vlc = 'VLC'; other = 'Media'; auto = 'Auto'; none = 'NerdyTeK Music' }
+
+# a button press: the helper does it, and the bar shows the change straight away (then follows the player)
+function Do-Action([string]$what) {
+    $Shared.cmds.Enqueue($what)
+    if ($what -eq 'toggle') { Animate-Press $el.PlayZoom }
+    if ($what -eq 'toggle' -and $script:Known) {
+        $script:Playing = -not $script:Playing
+        $el.Play.Content = [string][char]$(if ($script:Playing) { 0xE769 } else { 0xE768 })
+        $script:HoldUntil = [Environment]::TickCount + 1200
+        Sync-Dance
+        Sync-Glow
+    }
+}
+
+# --- the bar ----------------------------------------------------------------------------------------------
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NerdyTeK Music" SizeToContent="WidthAndHeight" WindowStyle="None" AllowsTransparency="True"
+        Background="Transparent" Topmost="True" ShowInTaskbar="False" ShowActivated="False" ResizeMode="NoResize">
+  <Window.Resources>
+    <SolidColorBrush x:Key="BtnBrush" Color="#2A2223"/>
+    <SolidColorBrush x:Key="HoverBrush" Color="#662E2B"/>
+    <SolidColorBrush x:Key="PressBrush" Color="#FF4D4D"/>
+    <SolidColorBrush x:Key="TextBrush" Color="#F5F0E6"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#FF4D4D"/>
+    <SolidColorBrush x:Key="InkBrush" Color="#1A1416"/>
+    <!-- THE LITTLE DUDE: dances while music plays (head bob, sway, arms, feet, notes), idles when paused -->
+    <Storyboard x:Key="DanceSB" RepeatBehavior="Forever">
+      <DoubleAnimation Storyboard.TargetName="HeadBob" Storyboard.TargetProperty="Y" From="0" To="-2.5" Duration="0:0:0.24" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Sway" Storyboard.TargetProperty="Angle" From="-7" To="7" Duration="0:0:0.48" AutoReverse="True" RepeatBehavior="Forever">
+        <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut"/></DoubleAnimation.EasingFunction>
+      </DoubleAnimation>
+      <DoubleAnimation Storyboard.TargetName="ArmL" Storyboard.TargetProperty="Angle" From="15" To="100" Duration="0:0:0.24" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="ArmR" Storyboard.TargetProperty="Angle" From="-100" To="-15" Duration="0:0:0.24" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="LegL" Storyboard.TargetProperty="Angle" From="-12" To="12" Duration="0:0:0.24" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="LegR" Storyboard.TargetProperty="Angle" From="12" To="-12" Duration="0:0:0.24" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Note1Up" Storyboard.TargetProperty="Y" From="0" To="-16" Duration="0:0:1.2" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Note1" Storyboard.TargetProperty="Opacity" From="1" To="0" Duration="0:0:1.2" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Note2Up" Storyboard.TargetProperty="Y" From="0" To="-16" Duration="0:0:1.2" BeginTime="0:0:0.6" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Note2" Storyboard.TargetProperty="Opacity" From="1" To="0" Duration="0:0:1.2" BeginTime="0:0:0.6" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Bar1" Storyboard.TargetProperty="ScaleY" From="0.25" To="1" Duration="0:0:0.31" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Bar2" Storyboard.TargetProperty="ScaleY" From="0.9" To="0.2" Duration="0:0:0.23" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Bar3" Storyboard.TargetProperty="ScaleY" From="0.35" To="0.95" Duration="0:0:0.37" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimation Storyboard.TargetName="Bar4" Storyboard.TargetProperty="ScaleY" From="0.8" To="0.3" Duration="0:0:0.27" AutoReverse="True" RepeatBehavior="Forever"/>
+    </Storyboard>
+    <Storyboard x:Key="IdleSB" RepeatBehavior="Forever">
+      <!-- breathing, and a blink every few seconds -->
+      <DoubleAnimation Storyboard.TargetName="HeadBob" Storyboard.TargetProperty="Y" From="0" To="-0.8" Duration="0:0:1.6" AutoReverse="True" RepeatBehavior="Forever"/>
+      <DoubleAnimationUsingKeyFrames Storyboard.TargetName="Blink" Storyboard.TargetProperty="ScaleY" Duration="0:0:3.6" RepeatBehavior="Forever">
+        <DiscreteDoubleKeyFrame KeyTime="0:0:0" Value="1"/>
+        <DiscreteDoubleKeyFrame KeyTime="0:0:3.3" Value="0.1"/>
+        <DiscreteDoubleKeyFrame KeyTime="0:0:3.45" Value="1"/>
+      </DoubleAnimationUsingKeyFrames>
+    </Storyboard>
+    <Style x:Key="Mini" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="10"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{DynamicResource BtnBrush}" CornerRadius="11" Width="22" Height="22">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource PressBrush}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Btn" TargetType="Button">
+      <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{DynamicResource BtnBrush}" CornerRadius="16" Width="32" Height="32">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource HoverBrush}"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="{DynamicResource PressBrush}"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border x:Name="Card" Width="468" CornerRadius="18" Background="#F00F0D0D" BorderBrush="#FF4D4D" BorderThickness="1" Padding="10,8,10,6">
+    <Border.LayoutTransform><ScaleTransform x:Name="Zoom" ScaleX="1" ScaleY="1"/></Border.LayoutTransform>
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <!-- the dancer: drawn here from simple shapes, nothing borrowed -->
+      <Grid x:Name="DancerBox" Grid.Column="0" Height="54" Margin="0,0,8,0" VerticalAlignment="Center">
+        <MediaElement x:Name="Vid" Height="52" MaxWidth="96" Stretch="Uniform" LoadedBehavior="Manual" UnloadedBehavior="Manual" IsMuted="True" Visibility="Collapsed"/>
+        <Image x:Name="Pic" Height="52" MaxWidth="96" Stretch="Uniform" Visibility="Collapsed"/>
+        <Canvas x:Name="Dude" Width="40" Height="54">
+          <TextBlock x:Name="Note1" Text="&#x266A;" FontSize="11" Foreground="{DynamicResource AccentBrush}" Canvas.Left="30" Canvas.Top="6" Opacity="0">
+            <TextBlock.RenderTransform><TranslateTransform x:Name="Note1Up"/></TextBlock.RenderTransform>
+          </TextBlock>
+          <TextBlock x:Name="Note2" Text="&#x266B;" FontSize="10" Foreground="{DynamicResource AccentBrush}" Canvas.Left="1" Canvas.Top="10" Opacity="0">
+            <TextBlock.RenderTransform><TranslateTransform x:Name="Note2Up"/></TextBlock.RenderTransform>
+          </TextBlock>
+          <Canvas Width="40" Height="54" RenderTransformOrigin="0.5,1">
+            <Canvas.RenderTransform><RotateTransform x:Name="Sway"/></Canvas.RenderTransform>
+            <!-- legs -->
+            <Rectangle Canvas.Left="15" Canvas.Top="40" Width="3.5" Height="12" RadiusX="1.7" RadiusY="1.7" Fill="{DynamicResource TextBrush}" RenderTransformOrigin="0.5,0">
+              <Rectangle.RenderTransform><RotateTransform x:Name="LegL"/></Rectangle.RenderTransform>
+            </Rectangle>
+            <Rectangle Canvas.Left="21.5" Canvas.Top="40" Width="3.5" Height="12" RadiusX="1.7" RadiusY="1.7" Fill="{DynamicResource TextBrush}" RenderTransformOrigin="0.5,0">
+              <Rectangle.RenderTransform><RotateTransform x:Name="LegR"/></Rectangle.RenderTransform>
+            </Rectangle>
+            <!-- arms -->
+            <Rectangle Canvas.Left="10" Canvas.Top="27" Width="3.2" Height="11" RadiusX="1.6" RadiusY="1.6" Fill="{DynamicResource TextBrush}" RenderTransformOrigin="0.5,0">
+              <Rectangle.RenderTransform><RotateTransform x:Name="ArmL"/></Rectangle.RenderTransform>
+            </Rectangle>
+            <Rectangle Canvas.Left="26.8" Canvas.Top="27" Width="3.2" Height="11" RadiusX="1.6" RadiusY="1.6" Fill="{DynamicResource TextBrush}" RenderTransformOrigin="0.5,0">
+              <Rectangle.RenderTransform><RotateTransform x:Name="ArmR"/></Rectangle.RenderTransform>
+            </Rectangle>
+            <!-- body: a hoodie in the theme colour -->
+            <Rectangle Canvas.Left="12" Canvas.Top="25" Width="16" Height="17" RadiusX="6" RadiusY="6" Fill="{DynamicResource AccentBrush}"/>
+            <!-- head, face and headphones -->
+            <Canvas>
+              <Canvas.RenderTransform><TranslateTransform x:Name="HeadBob"/></Canvas.RenderTransform>
+              <Ellipse Canvas.Left="10" Canvas.Top="6" Width="20" Height="20" Fill="{DynamicResource TextBrush}"/>
+              <Path Data="M 9,15 A 11,11 0 0 1 31,15" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              <Rectangle Canvas.Left="7.5" Canvas.Top="12" Width="5" Height="8" RadiusX="2.2" RadiusY="2.2" Fill="{DynamicResource AccentBrush}"/>
+              <Rectangle Canvas.Left="27.5" Canvas.Top="12" Width="5" Height="8" RadiusX="2.2" RadiusY="2.2" Fill="{DynamicResource AccentBrush}"/>
+              <Canvas RenderTransformOrigin="0,0">
+                <Canvas.RenderTransform><ScaleTransform x:Name="Blink" CenterY="15" ScaleY="1"/></Canvas.RenderTransform>
+                <Ellipse Canvas.Left="15" Canvas.Top="13.5" Width="2.6" Height="3" Fill="{DynamicResource InkBrush}"/>
+                <Ellipse Canvas.Left="22.4" Canvas.Top="13.5" Width="2.6" Height="3" Fill="{DynamicResource InkBrush}"/>
+              </Canvas>
+              <Path Data="M 16.5,19.5 Q 20,22.5 23.5,19.5" Stroke="{DynamicResource InkBrush}" StrokeThickness="1.3" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+            </Canvas>
+          </Canvas>
+        </Canvas>
+        <!-- or four dancing bars -->
+        <Grid x:Name="Bars" Width="34" Height="40" VerticalAlignment="Center" Visibility="Collapsed">
+          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+          <Rectangle Grid.Column="0" Margin="1.5,0" RadiusX="2" RadiusY="2" Fill="{DynamicResource AccentBrush}" RenderTransformOrigin="0.5,1">
+            <Rectangle.RenderTransform><ScaleTransform x:Name="Bar1" ScaleY="0.3"/></Rectangle.RenderTransform></Rectangle>
+          <Rectangle Grid.Column="1" Margin="1.5,0" RadiusX="2" RadiusY="2" Fill="{DynamicResource AccentBrush}" RenderTransformOrigin="0.5,1">
+            <Rectangle.RenderTransform><ScaleTransform x:Name="Bar2" ScaleY="0.5"/></Rectangle.RenderTransform></Rectangle>
+          <Rectangle Grid.Column="2" Margin="1.5,0" RadiusX="2" RadiusY="2" Fill="{DynamicResource AccentBrush}" RenderTransformOrigin="0.5,1">
+            <Rectangle.RenderTransform><ScaleTransform x:Name="Bar3" ScaleY="0.4"/></Rectangle.RenderTransform></Rectangle>
+          <Rectangle Grid.Column="3" Margin="1.5,0" RadiusX="2" RadiusY="2" Fill="{DynamicResource AccentBrush}" RenderTransformOrigin="0.5,1">
+            <Rectangle.RenderTransform><ScaleTransform x:Name="Bar4" ScaleY="0.6"/></Rectangle.RenderTransform></Rectangle>
+        </Grid>
+      </Grid>
+      <Border x:Name="Cover" Grid.Column="1" Width="52" Height="52" CornerRadius="10" Background="{DynamicResource BtnBrush}" ClipToBounds="True" Margin="0,0,10,0"
+              RenderTransformOrigin="0.5,0.5">
+        <Border.RenderTransform><ScaleTransform x:Name="CoverZoom" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
+        <Grid>
+          <TextBlock x:Name="NoArt" Text="&#xE8D6;" FontFamily="Segoe MDL2 Assets" FontSize="22" Foreground="#FFD12E"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          <Image x:Name="Logo" Stretch="UniformToFill"/>
+          <Image x:Name="Art" Stretch="UniformToFill"/>
+        </Grid>
+      </Border>
+      <StackPanel Grid.Column="2" Margin="0,1,6,0" VerticalAlignment="Center" x:Name="Grip" Background="Transparent">
+        <StackPanel.RenderTransform><TranslateTransform x:Name="GripShift"/></StackPanel.RenderTransform>
+        <TextBlock x:Name="Source" Text="NerdyTeK Music" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11"
+                   Cursor="Hand" ToolTip="The player it is following. Change it in the gear. Drag the bar from anywhere that is not a button."/>
+        <Canvas x:Name="TitleClip" Height="20" ClipToBounds="True">
+          <TextBlock x:Name="Title" Text="Nothing playing" Foreground="{DynamicResource TextBrush}" FontFamily="Segoe UI Semibold" FontSize="14">
+            <TextBlock.RenderTransform><TranslateTransform x:Name="TitleShift"/></TextBlock.RenderTransform>
+          </TextBlock>
+        </Canvas>
+        <TextBlock x:Name="Artist" Text="Start Spotify, Apple Music or VLC" Foreground="#B8ADA3" FontFamily="Segoe UI" FontSize="12"
+                   TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+      <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="Shuffle" Style="{StaticResource Btn}" Content="&#xE8B1;" FontSize="13" Margin="0,0,4,0" ToolTip="Shuffle on / off"/>
+        <Button x:Name="Prev" Style="{StaticResource Btn}" Content="&#xE892;" Margin="0,0,4,0" ToolTip="Previous  (Ctrl+Alt+Left)"/>
+        <Button x:Name="Play" Style="{StaticResource Btn}" Content="&#xE768;" Margin="0,0,4,0" ToolTip="Play / pause  (Ctrl+Alt+Space)"
+                RenderTransformOrigin="0.5,0.5">
+          <Button.RenderTransform><ScaleTransform x:Name="PlayZoom" ScaleX="1" ScaleY="1"/></Button.RenderTransform>
+        </Button>
+        <Button x:Name="Next" Style="{StaticResource Btn}" Content="&#xE893;" Margin="0,0,4,0" ToolTip="Next  (Ctrl+Alt+Right)"/>
+        <Button x:Name="Repeat" Style="{StaticResource Btn}" Content="&#xE8EE;" FontSize="13" Margin="0,0,4,0" ToolTip="Repeat: off, whole list, this song"/>
+        <StackPanel Orientation="Vertical" VerticalAlignment="Center">
+          <Button x:Name="Close" Style="{StaticResource Mini}" Content="&#xE711;" Margin="0,0,0,3" ToolTip="Close NerdyTeK Music"/>
+          <Button x:Name="Gear" Style="{StaticResource Mini}" Content="&#xE713;" ToolTip="Settings: themes, colours, dancer, size, hotkeys, VLC"/>
+        </StackPanel>
+      </StackPanel>
+      <Grid x:Name="ProgressRow" Grid.Row="1" Grid.ColumnSpan="4" Margin="2,7,2,0" Height="7" Background="Transparent">
+        <Border Background="{DynamicResource BtnBrush}" CornerRadius="1.5" Height="3"/>
+        <Border x:Name="Progress" Background="#FF4D4D" CornerRadius="1.5" Height="3" HorizontalAlignment="Left" Width="0"/>
+        <Ellipse x:Name="Head" Width="7" Height="7" Fill="#FF4D4D" HorizontalAlignment="Left" Visibility="Collapsed"/>
+      </Grid>
+    </Grid>
+  </Border>
+</Window>
+'@
+$Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$el = @{}
+foreach ($n in 'Close', 'Card', 'Zoom', 'DancerBox', 'Dude', 'Bars', 'Vid', 'Pic', 'Logo', 'Cover', 'Art', 'NoArt', 'Source', 'Title', 'Artist', 'Shuffle', 'Prev', 'Play', 'Next', 'Repeat', 'Gear', 'Grip', 'ProgressRow', 'Progress',
+             'TitleClip', 'TitleShift', 'GripShift', 'CoverZoom', 'PlayZoom', 'Head') {
+    $el[$n] = $Win.FindName($n)
+}
+$BC = New-Object System.Windows.Media.BrushConverter
+function Brush([string]$hex) { $BC.ConvertFromString($hex) }
+
+$script:Kind = 'other'
+# the colour of the border, the dude's hoodie, the bars and the progress line: your own colour if you picked
+# one, else the player's (Player colours theme), else the theme's
+function Accent-Of($t) {
+    if ([string]$Cfg.accent -match '^#[0-9A-Fa-f]{6}$') { return [string]$Cfg.accent }
+    if ([string]$Cfg.theme -eq 'player') { $a = $PlayerAccent[$script:Kind]; if ($a) { return $a } else { return $PlayerAccent.other } }
+    return $t.accent
+}
+function Apply-Theme {
+    $t = $Themes[[string]$Cfg.theme]
+    if (-not $t -or -not $t.bg) { $t = $Themes.horde }
+    $accent = Accent-Of $t
+    $a = [int][Math]::Round(255 * [Math]::Max(0.3, [Math]::Min(1.0, [double]$Cfg.bgAlpha)))
+    $el.Card.Background = Brush ('#' + $a.ToString('X2') + $t.bg.Substring(1))
+    $el.Card.BorderBrush = Brush $accent
+    $lead = $(if ([string]$Cfg.theme -eq 'player' -or [string]$Cfg.accent) { $accent } else { $t.gold })
+    $el.Source.Foreground = Brush $lead
+    $el.NoArt.Foreground = Brush $lead
+    $el.Artist.Foreground = Brush $t.dim
+    $el.Progress.Background = Brush $accent
+    $el.Head.Fill = Brush $accent
+    $Win.Resources['BtnBrush'] = Brush $t.card
+    $Win.Resources['HoverBrush'] = Brush $t.hover
+    $Win.Resources['PressBrush'] = Brush $accent
+    $Win.Resources['TextBrush'] = Brush $t.text
+    $Win.Resources['AccentBrush'] = Brush $accent
+    $Win.Resources['InkBrush'] = Brush $t.bg
+    Apply-BorderFx
+}
+
+# --- motion -----------------------------------------------------------------------------------------------
+# All of it is WPF's own animation: it runs by itself once started and costs this script nothing per frame.
+$Anim = 'System.Windows.Media.Animation'
+function Ease-Out { $e = New-Object "$Anim.CubicEase"; $e.EasingMode = 'EaseOut'; $e }
+function Tween($from, $to, [double]$ms, $ease) {
+    $a = New-Object "$Anim.DoubleAnimation" ([double]$from), ([double]$to), (New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds($ms)))
+    if ($ease) { $a.EasingFunction = $ease }
+    $a
+}
+
+# the animated border: a glow that breathes with the music, a colour that runs round the edge, or a rainbow
+$script:GlowFx = $null
+function Apply-BorderFx {
+    $fx = [string]$Cfg.borderFx
+    $t = $Themes[[string]$Cfg.theme]; if (-not $t -or -not $t.bg) { $t = $Themes.horde }
+    $accent = Accent-Of $t
+    $el.Card.Effect = $null; $script:GlowFx = $null
+    $el.Card.Margin = New-Object System.Windows.Thickness 0
+    if ($fx -eq 'none' -or -not $fx) { $el.Card.BorderBrush = Brush $accent; return }
+    $el.Card.BorderThickness = New-Object System.Windows.Thickness 1.5
+    if ($fx -eq 'glow') {
+        $el.Card.BorderBrush = Brush $accent
+        $g = New-Object System.Windows.Media.Effects.DropShadowEffect
+        $g.Color = [System.Windows.Media.ColorConverter]::ConvertFromString($accent)
+        $g.ShadowDepth = 0; $g.BlurRadius = 10; $g.Opacity = 0.55
+        $el.Card.Effect = $g
+        $el.Card.Margin = New-Object System.Windows.Thickness 12      # room for the glow inside the window
+        $script:GlowFx = $g
+        Sync-Glow
+        return
+    }
+    $b = New-Object System.Windows.Media.LinearGradientBrush
+    $b.StartPoint = New-Object System.Windows.Point 0, 0
+    $b.EndPoint = New-Object System.Windows.Point 1, 1
+    $stops = $(if ($fx -eq 'rainbow') { @('#FF4D4D', '#FF9F1C', '#FFE14D', '#5BE05B', '#3FD6E0', '#5B9BFF', '#B37DFF', '#FF4D4D') }
+              else { @($accent, ($t.bg), $accent, ($t.bg), $accent) })
+    for ($i = 0; $i -lt $stops.Count; $i++) {
+        $null = $b.GradientStops.Add((New-Object System.Windows.Media.GradientStop ([System.Windows.Media.ColorConverter]::ConvertFromString($stops[$i])), ($i / ($stops.Count - 1))))
+    }
+    $rt = New-Object System.Windows.Media.RotateTransform 0, 0.5, 0.5
+    $b.RelativeTransform = $rt
+    $el.Card.BorderBrush = $b
+    $spin = Tween 0 360 $(if ($fx -eq 'rainbow') { 4000 } else { 2600 }) $null
+    $spin.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $spin)
+}
+# the glow breathes while the music plays and rests while it does not
+function Sync-Glow {
+    $g = $script:GlowFx
+    if (-not $g) { return }
+    if ($script:Playing) {
+        $a = Tween 8 20 700 (New-Object "$Anim.SineEase"); $a.AutoReverse = $true; $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+        $o = Tween 0.45 0.95 700 (New-Object "$Anim.SineEase"); $o.AutoReverse = $true; $o.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+        $g.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty, $a)
+        $g.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, $o)
+    } else {
+        $g.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::BlurRadiusProperty, $null)
+        $g.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, $null)
+        $g.BlurRadius = 10; $g.Opacity = 0.5
+    }
+}
+
+# a song name too long for the bar slides along to show the rest, waits, and slides back
+$script:MarqueeFor = $null
+function Update-Marquee([bool]$force = $false) {
+    $avail = $el.TitleClip.ActualWidth
+    $key = "$($el.Title.Text)|$avail|$($Cfg.scrollTitle)|$($Cfg.size)"
+    if (-not $force -and $key -eq $script:MarqueeFor) { return }
+    $script:MarqueeFor = $key
+    $el.TitleShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $null)
+    $el.TitleShift.X = 0
+    if ($avail -le 0) { $script:MarqueeFor = $null; return }
+    if (-not $Cfg.scrollTitle) {
+        $el.Title.TextTrimming = 'CharacterEllipsis'; $el.Title.MaxWidth = $avail
+        return
+    }
+    $el.Title.TextTrimming = 'None'; $el.Title.MaxWidth = [double]::PositiveInfinity
+    $el.Title.Measure((New-Object System.Windows.Size ([double]::PositiveInfinity), ([double]::PositiveInfinity)))
+    $w = $el.Title.DesiredSize.Width
+    if ($w -le $avail + 1) { return }
+    $over = $w - $avail + 14
+    $go = [Math]::Max(1.5, $over / 32.0)
+    $a = New-Object "$Anim.DoubleAnimationUsingKeyFrames"
+    $kt = { param($s) [System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromSeconds($s)) }
+    $null = $a.KeyFrames.Add((New-Object "$Anim.DiscreteDoubleKeyFrame" 0, (& $kt 0)))
+    $null = $a.KeyFrames.Add((New-Object "$Anim.LinearDoubleKeyFrame" 0, (& $kt 2.4)))
+    $null = $a.KeyFrames.Add((New-Object "$Anim.LinearDoubleKeyFrame" (-$over), (& $kt (2.4 + $go))))
+    $null = $a.KeyFrames.Add((New-Object "$Anim.LinearDoubleKeyFrame" (-$over), (& $kt (4.2 + $go))))
+    $null = $a.KeyFrames.Add((New-Object "$Anim.EasingDoubleKeyFrame" 0, (& $kt (4.9 + $go)), (Ease-Out)))
+    $a.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $el.TitleShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $a)
+}
+
+# a new song: the cover pops in and the words slide in
+function Animate-NewSong {
+    if (-not $Cfg.animations) { return }
+    try {
+        $back = New-Object "$Anim.BackEase"; $back.EasingMode = 'EaseOut'; $back.Amplitude = 0.5
+        $el.CoverZoom.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, (Tween 0.6 1 420 $back))
+        $el.CoverZoom.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, (Tween 0.6 1 420 $back))
+        $el.Cover.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0 1 300 $null))
+        $el.GripShift.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, (Tween 18 0 380 (Ease-Out)))
+        $el.Grip.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0 1 380 $null))
+    } catch { Log "animation: $_" }
+}
+# a button press: a quick squeeze
+function Animate-Press($zoom) {
+    if (-not $Cfg.animations -or -not $zoom) { return }
+    try {
+        $back = New-Object "$Anim.BackEase"; $back.EasingMode = 'EaseOut'
+        $zoom.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, (Tween 0.8 1 300 $back))
+        $zoom.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, (Tween 0.8 1 300 $back))
+    } catch { }
+}
+# the player colours theme repaints with the player, so it keeps its own base look
+$Themes.player.bg = $Themes.graphite.bg; $Themes.player.card = $Themes.graphite.card; $Themes.player.hover = $Themes.graphite.hover
+$Themes.player.gold = $Themes.graphite.gold; $Themes.player.text = $Themes.graphite.text; $Themes.player.dim = $Themes.graphite.dim
+
+function Apply-Layout {
+    $z = $Sizes[[string]$Cfg.size]; if (-not $z) { $z = 1.0 }
+    $el.Zoom.ScaleX = $z; $el.Zoom.ScaleY = $z
+    $el.Cover.Visibility = $(if ($Cfg.showCover) { 'Visible' } else { 'Collapsed' })
+    $el.ProgressRow.Visibility = $(if ($Cfg.showProgress) { 'Visible' } else { 'Collapsed' })
+    $el.Shuffle.Visibility = $(if ($Cfg.showShuffle) { 'Visible' } else { 'Collapsed' })
+    $el.Repeat.Visibility = $(if ($Cfg.showShuffle) { 'Visible' } else { 'Collapsed' })
+    $el.Grip.Cursor = $(if ($Cfg.locked) { [System.Windows.Input.Cursors]::Arrow } else { [System.Windows.Input.Cursors]::SizeAll })
+    $Win.Opacity = [double]$Cfg.idleOpacity
+    $r = $Corners[[string]$Cfg.corners]; if (-not $r) { $r = 18 }
+    $el.Card.CornerRadius = New-Object System.Windows.CornerRadius $r
+    $el.Cover.CornerRadius = New-Object System.Windows.CornerRadius ([Math]::Min(10, $r))
+    $el.Card.BorderThickness = New-Object System.Windows.Thickness $(if ($Cfg.border) { 1 } else { 0 })
+    $Shared.lookup = [bool]$Cfg.lookupCovers
+    Apply-BorderFx
+    $script:MarqueeFor = $null
+    $el.Artist.Visibility = $(if ($Cfg.showArtist) { 'Visible' } else { 'Collapsed' })
+    $d = [string]$Cfg.dancer
+    $el.Dude.Visibility = $(if ($d -eq 'dude') { 'Visible' } else { 'Collapsed' })
+    $el.Bars.Visibility = $(if ($d -eq 'bars') { 'Visible' } else { 'Collapsed' })
+    Load-DancerMedia
+    $el.DancerBox.Visibility = $(if ($d -eq 'none' -or ($d -eq 'mine' -and -not $script:LoadedMedia)) { 'Collapsed' } else { 'Visible' })
+    $script:DanceState = ''
+    Sync-Dance
+}
+
+# --- the dancer can also be your TeK logo, or your own picture, GIF or video --------------------------------
+$script:LoadedMedia = $null
+$script:GifSB = $null
+$script:GifStarted = $false
+function Load-Gif([string]$path) {
+    $dec = New-Object System.Windows.Media.Imaging.GifBitmapDecoder((New-Object Uri $path), 'PreservePixelFormat', 'OnLoad')
+    $frames = $dec.Frames
+    if ($frames.Count -le 1) { $el.Pic.Source = $frames[0]; $el.Pic.Visibility = 'Visible'; return }
+    $W = $frames[0].PixelWidth; $H = $frames[0].PixelHeight
+    try { $W = [int]$dec.Metadata.GetQuery('/logscrdesc/Width'); $H = [int]$dec.Metadata.GetQuery('/logscrdesc/Height') } catch { }
+    $anim = New-Object System.Windows.Media.Animation.ObjectAnimationUsingKeyFrames
+    $t = 0.0; $prev = $null; $prevDispose = 0
+    foreach ($f in $frames) {
+        $left = 0; $top = 0; $delay = 10; $dispose = 0
+        try { $left = [int]$f.Metadata.GetQuery('/imgdesc/Left'); $top = [int]$f.Metadata.GetQuery('/imgdesc/Top') } catch { }
+        try { $delay = [int]$f.Metadata.GetQuery('/grctlext/Delay') } catch { }
+        try { $dispose = [int]$f.Metadata.GetQuery('/grctlext/Disposal') } catch { }
+        if ($delay -lt 2) { $delay = 10 }
+        # each GIF frame can be a patch on top of the one before: paint them together
+        $dv = New-Object System.Windows.Media.DrawingVisual
+        $dc = $dv.RenderOpen()
+        if ($prev -and $prevDispose -ne 2) { $dc.DrawImage($prev, (New-Object System.Windows.Rect 0, 0, $W, $H)) }
+        $dc.DrawImage($f, (New-Object System.Windows.Rect $left, $top, $f.PixelWidth, $f.PixelHeight))
+        $dc.Close()
+        $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap $W, $H, 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+        $rtb.Render($dv); $rtb.Freeze()
+        $kf = New-Object System.Windows.Media.Animation.DiscreteObjectKeyFrame $rtb, ([System.Windows.Media.Animation.KeyTime]::FromTimeSpan([TimeSpan]::FromMilliseconds($t)))
+        $null = $anim.KeyFrames.Add($kf)
+        $t += $delay * 10
+        $prev = $rtb; $prevDispose = $dispose
+    }
+    $anim.Duration = New-Object System.Windows.Duration ([TimeSpan]::FromMilliseconds($t))
+    $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $sb = New-Object System.Windows.Media.Animation.Storyboard
+    [System.Windows.Media.Animation.Storyboard]::SetTarget($anim, $el.Pic)
+    [System.Windows.Media.Animation.Storyboard]::SetTargetProperty($anim, (New-Object System.Windows.PropertyPath ([System.Windows.Controls.Image]::SourceProperty)))
+    $sb.Children.Add($anim)
+    $el.Pic.Source = $anim.KeyFrames[0].Value
+    $el.Pic.Visibility = 'Visible'
+    $script:GifSB = $sb
+    $script:GifStarted = $false
+}
+function Load-DancerMedia {
+    $d = [string]$Cfg.dancer
+    $file = $(if ($d -eq 'tek') { Join-Path $MediaDir 'tek_logo.mp4' } elseif ($d -eq 'mine') { [string]$Cfg.dancerFile } else { '' })
+    if ($file -eq $script:LoadedMedia) { return }
+    try { $el.Vid.Stop() } catch { }
+    $el.Vid.Source = $null; $el.Vid.Visibility = 'Collapsed'
+    if ($script:GifSB) { try { $script:GifSB.Stop($el.Pic) } catch { }; $script:GifSB = $null; $script:GifStarted = $false }
+    $el.Pic.Source = $null; $el.Pic.Visibility = 'Collapsed'
+    $script:LoadedMedia = ''
+    if (-not $file) { return }
+    if (-not (Test-Path -LiteralPath $file)) { Log "dancer file not found: $file"; return }
+    try {
+        $ext = [IO.Path]::GetExtension($file).ToLower()
+        if (@('.mp4', '.m4v', '.wmv', '.avi', '.mov', '.webm') -contains $ext) {
+            $el.Vid.Source = New-Object Uri $file
+            $el.Vid.Visibility = 'Visible'
+            $el.Vid.Play(); $el.Vid.Pause()      # shows its first picture straight away
+        } elseif ($ext -eq '.gif') {
+            Load-Gif $file
+        } else {
+            $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+            $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.UriSource = New-Object Uri $file; $bmp.DecodePixelHeight = 104; $bmp.EndInit(); $bmp.Freeze()
+            $el.Pic.Source = $bmp; $el.Pic.Visibility = 'Visible'
+        }
+        $script:LoadedMedia = $file
+    } catch { Log "dancer file: $_" }
+}
+
+# dancing while the music plays, idling (breathing and blinking) while it does not. The animation is WPF's own,
+# so it costs nothing in this script while it runs.
+$script:DanceState = ''
+function Sync-Dance {
+    $want = $(if ([string]$Cfg.dancer -eq 'none') { 'off' } elseif ($script:Playing) { 'dance' } else { 'idle' })
+    if ($want -eq $script:DanceState) { return }
+    $script:DanceState = $want
+    try {
+        $dance = $Win.Resources['DanceSB']; $idle = $Win.Resources['IdleSB']
+        $dance.Stop($Win); $idle.Stop($Win)
+        $d = [string]$Cfg.dancer
+        if ($d -eq 'dude' -or $d -eq 'bars') {
+            if ($want -eq 'dance') { $dance.Begin($Win, $true) }
+            elseif ($want -eq 'idle') { $idle.Begin($Win, $true) }
+        }
+        # your logo, picture or video moves while the music plays and holds still while it does not
+        if ($el.Vid.Source) { if ($want -eq 'dance') { $el.Vid.Play() } else { $el.Vid.Pause() } }
+        if ($script:GifSB) {
+            if ($want -eq 'dance') {
+                if ($script:GifStarted) { $script:GifSB.Resume($el.Pic) } else { $script:GifSB.Begin($el.Pic, $true); $script:GifStarted = $true }
+            } elseif ($script:GifStarted) { $script:GifSB.Pause($el.Pic) }
+        }
+    } catch { Log "dancer: $_" }
+}
+
+# where it sits: last place you dragged it to, or the top middle of the main screen
+$wa = [System.Windows.SystemParameters]::WorkArea
+function Place-At([string]$where) {
+    $w = [Math]::Max(200, $Win.ActualWidth); $h = [Math]::Max(60, $Win.ActualHeight)
+    $m = 12
+    switch ($where) {
+        'tl' { $Win.Left = $wa.Left + $m; $Win.Top = $wa.Top + $m }
+        't'  { $Win.Left = $wa.Left + ($wa.Width - $w) / 2; $Win.Top = $wa.Top + $m }
+        'tr' { $Win.Left = $wa.Right - $w - $m; $Win.Top = $wa.Top + $m }
+        'bl' { $Win.Left = $wa.Left + $m; $Win.Top = $wa.Bottom - $h - $m }
+        'b'  { $Win.Left = $wa.Left + ($wa.Width - $w) / 2; $Win.Top = $wa.Bottom - $h - $m }
+        'br' { $Win.Left = $wa.Right - $w - $m; $Win.Top = $wa.Bottom - $h - $m }
+    }
+    $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
+}
+if ($Cfg.x -lt 0 -or $Cfg.x -gt ($wa.Right - 40)) { $Win.Left = $wa.Left + ($wa.Width - 468) / 2 } else { $Win.Left = $Cfg.x }
+if ($Cfg.y -lt 0 -or $Cfg.y -gt ($wa.Bottom - 40)) { $Win.Top = 40 } else { $Win.Top = $Cfg.y }
+
+Apply-Theme
+Apply-Layout
+
+$Win.Add_SourceInitialized({
+    try { [NtWin]::NoActivate((New-Object System.Windows.Interop.WindowInteropHelper $Win).Handle) } catch { Log "no-activate: $_" }
+})
+$Win.Add_Loaded({ $script:DanceState = ''; Sync-Dance; Update-Marquee $true })
+$el.TitleClip.Add_SizeChanged({ Update-Marquee })
+$el.Vid.Add_MediaEnded({ $el.Vid.Position = [TimeSpan]::Zero; if ($script:DanceState -eq 'dance') { $el.Vid.Play() } })
+# the TeK logo stands in for a cover when there is none
+$script:LogoImg = $null
+try {
+    $lp = Join-Path $MediaDir 'tek.png'
+    if (Test-Path -LiteralPath $lp) {
+        $script:LogoImg = New-Object System.Windows.Media.Imaging.BitmapImage
+        $script:LogoImg.BeginInit(); $script:LogoImg.CacheOption = 'OnLoad'; $script:LogoImg.UriSource = New-Object Uri $lp; $script:LogoImg.EndInit(); $script:LogoImg.Freeze()
+        $el.Logo.Source = $script:LogoImg
+        $el.NoArt.Visibility = 'Collapsed'
+    }
+} catch { Log "logo: $_" }
+$Win.Add_MouseEnter({ $Win.Opacity = 1.0 })
+$Win.Add_MouseLeave({ $Win.Opacity = [double]$Cfg.idleOpacity })
+# drag it from ANYWHERE that is not a button (the buttons keep their clicks to themselves)
+$el.Card.Add_MouseLeftButtonDown({
+    if ($Cfg.locked) { return }
+    try { $Win.DragMove() } catch { }
+    $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
+})
+$el.Close.Add_Click({ Quit-App })
+$el.Prev.Add_Click({ Do-Action 'prev' })
+$el.Play.Add_Click({ Do-Action 'toggle' })
+$el.Next.Add_Click({ Do-Action 'next' })
+$el.Shuffle.Add_Click({ Do-Action 'shuffle' })
+$el.Repeat.Add_Click({ Do-Action 'repeat' })
+$el.Gear.Add_Click({ Show-Settings })
+
+# --- getting out, and getting at it: the X, a right-click menu on the bar, and an icon by the clock -----------
+$script:Quitting = $false
+function Quit-App {
+    if ($script:Quitting) { return }
+    $script:Quitting = $true
+    try { $Win.Close() } catch { }
+}
+function Toggle-Bar { $Cfg.hidden = -not $Cfg.hidden; $script:PopUntil = 0; Save-Cfg; Sync-Visible $script:Playing }
+function New-Menu {
+    $m = New-Object System.Windows.Controls.ContextMenu
+    $items = @(
+        @('Settings...', { Show-Settings }),
+        @('Hide the bar  (Ctrl+Alt+M brings it back)', { Toggle-Bar }),
+        @('Put it at the top middle', { Place-At 't' }),
+        @('Put it at the bottom middle', { Place-At 'b' }),
+        @('-', $null),
+        @('Close NerdyTeK Music', { Quit-App })
+    )
+    foreach ($it in $items) {
+        if ($it[0] -eq '-') { $null = $m.Items.Add((New-Object System.Windows.Controls.Separator)); continue }
+        $mi = New-Object System.Windows.Controls.MenuItem
+        $mi.Header = $it[0]
+        $mi.Add_Click($it[1])
+        $null = $m.Items.Add($mi)
+    }
+    $m
+}
+$el.Card.ContextMenu = New-Menu
+
+# the icon by the clock: click shows / hides the bar, right-click has the menu (with Close)
+$Tray = $null
+try {
+    $Tray = New-Object System.Windows.Forms.NotifyIcon
+    $ico = Join-Path $MediaDir 'tek.ico'
+    $Tray.Icon = $(if (Test-Path -LiteralPath $ico) { New-Object System.Drawing.Icon $ico } else { [System.Drawing.SystemIcons]::Application })
+    $Tray.Text = 'NerdyTeK Music'
+    $tm = New-Object System.Windows.Forms.ContextMenuStrip
+    $null = $tm.Items.Add('Show / hide the bar', $null, { Toggle-Bar })
+    $null = $tm.Items.Add('Settings...', $null, { Show-Settings })
+    $null = $tm.Items.Add('Put the bar at the top middle', $null, { $Cfg.hidden = $false; Save-Cfg; Sync-Visible $script:Playing; Place-At 't' })
+    $null = $tm.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    $null = $tm.Items.Add('Close NerdyTeK Music', $null, { Quit-App })
+    $Tray.ContextMenuStrip = $tm
+    $Tray.Add_MouseClick({ param($sender, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Toggle-Bar } })
+    $Tray.Visible = $true
+} catch { Log "tray icon: $_" }
+
+# --- show / hide: by you (Ctrl+Alt+M), when nothing plays, and a short pop-up when the song changes -----------
+$script:PopUntil = 0
+function Want-Visible([bool]$playing) {
+    if ([Environment]::TickCount -lt $script:PopUntil) { return $true }
+    if ($Cfg.hidden) { return $false }
+    if ($Cfg.hideWhenIdle -and -not $playing) { return $false }
+    return $true
+}
+function Sync-Visible([bool]$playing) {
+    $want = Want-Visible $playing
+    if ($want -and $Win.Visibility -ne 'Visible') { $Win.Show() }
+    elseif (-not $want -and $Win.Visibility -eq 'Visible') { $Win.Hide() }
+}
+
+# --- what is playing ------------------------------------------------------------------------------------
+$script:LastArtKey = ''
+$script:LastSong = $null
+$script:Playing = $false
+$script:Known = $true           # false when the player does not say whether it is paused (plain VLC)
+$script:HoldUntil = 0
+$script:LastState = $null
+
+function Show-ArtBytes($art) {
+    $el.Cover.ToolTip = $(if ($art -and $art.online) { 'Cover found online (Apple Music sent none)' } else { $null })
+    $el.Art.Source = $null
+    $el.Logo.Visibility = 'Visible'
+    $el.NoArt.Visibility = $(if ($script:LogoImg) { 'Collapsed' } else { 'Visible' })
+    if (-not $art -or -not $art.bytes) { return }
+    try {
+        $mem = New-Object System.IO.MemoryStream (, [byte[]]$art.bytes)
+        $bmp = New-Object System.Windows.Media.Imaging.BitmapImage
+        $bmp.BeginInit(); $bmp.CacheOption = 'OnLoad'; $bmp.StreamSource = $mem; $bmp.DecodePixelWidth = 104; $bmp.EndInit(); $bmp.Freeze()
+        $el.Art.Source = $bmp
+        $el.NoArt.Visibility = 'Collapsed'
+        $el.Logo.Visibility = 'Collapsed'
+    } catch { Log "cover: $_" }
+}
+
+function Set-Toggles($shuffle, [string]$repeat) {
+    $dimmed = 0.45
+    $el.Shuffle.Opacity = $(if ($shuffle) { 1.0 } else { $dimmed })
+    $el.Repeat.Content = [string][char]$(if ($repeat -eq 'Track') { 0xE8ED } else { 0xE8EE })
+    $el.Repeat.Opacity = $(if ($repeat -eq 'List' -or $repeat -eq 'Track') { 1.0 } else { $dimmed })
+}
+
+function Song-Changed([string]$song) {
+    if ($script:LastSong -ne $null -and $song -ne $script:LastSong) {
+        if ($Cfg.popOnChange) { $script:PopUntil = [Environment]::TickCount + 5000 }
+        Animate-NewSong
+    }
+    $script:LastSong = $song
+}
+
+# --- how far into the song: the bar keeps its own clock --------------------------------------------------
+# Some players (Apple Music's Windows app is one) only say where they are now and then, sometimes leave out
+# how long the song is, and sometimes answer with nonsense for a moment. 1.3 believed every answer, so the
+# line jumped about and kept vanishing. Now the bar counts the seconds itself while the music plays, holds
+# still while it is paused, and only listens to the player when it gives a NEW, believable position (a
+# seek, a new song). The length is the player's, else the one found online, else the last one it knew.
+$script:Clock = @{ key = ''; base = 0.0; at = 0; playing = $false; len = 0.0; stamp = '' }
+function Clock-Pos {
+    $c = $script:Clock
+    $p = $c.base
+    if ($c.playing) { $p += ([Environment]::TickCount - $c.at) / 1000.0 }
+    if ($c.len -gt 0) { $p = [Math]::Min($p, $c.len) }
+    [Math]::Max(0.0, $p)
+}
+function Believable($pos, $len) { ($pos -ge 0) -and ($pos -lt 36000) -and ($len -le 0 -or $pos -le $len + 3) }
+function Update-Clock($st) {
+    $c = $script:Clock
+    $now = [Environment]::TickCount
+    $len = 0.0
+    if ($st.len -gt 0 -and $st.len -lt 36000) { $len = [double]$st.len }
+    elseif ($Shared.extra -and $Shared.extra.key -eq $st.key -and $Shared.extra.len -gt 0) { $len = [double]$Shared.extra.len }
+    if ($st.key -ne $c.key) {
+        $c.key = $st.key; $c.len = $len; $c.stamp = [string]$st.tlStamp; $c.at = $now; $c.playing = $script:Playing
+        $c.base = $(if ((Believable $st.pos $len) -and $st.pos -lt 15) { [double]$st.pos } elseif (Believable $st.pos $len) { [double]$st.pos } else { 0.0 })
+        return
+    }
+    if ($len -gt 0) { $c.len = $len }
+    $cur = Clock-Pos
+    if ([string]$st.tlStamp -ne $c.stamp) {
+        $c.stamp = [string]$st.tlStamp
+        if (Believable $st.pos $c.len) { $c.base = [double]$st.pos; $c.at = $now; $c.playing = $script:Playing; return }
+    }
+    if ($script:Playing -ne $c.playing) { $c.base = $cur; $c.at = $now; $c.playing = $script:Playing }
+}
+
+# the helper's latest answer -> the bar. Never waits for anything.
+function Apply-State {
+    $st = $Shared.state
+    if ($Shared.art -and $Shared.art.key -ne $script:LastArtKey) { $script:LastArtKey = $Shared.art.key; Show-ArtBytes $Shared.art }
+    if ($null -eq $st -or [object]::ReferenceEquals($st, $script:LastState)) { return }
+    $script:LastState = $st
+    $label = $Names[[string]$Cfg.source]
+    if ($st.kind -ne $script:Kind) { $script:Kind = $st.kind; if ([string]$Cfg.theme -eq 'player') { Apply-Theme; Paint-Settings } }
+    if ($st.kind -eq 'none') {
+        $el.Source.Text = "NerdyTeK Music  -  $label"
+        $el.Title.Text = 'Nothing playing'
+        Update-Marquee
+        $el.Artist.Text = $(if ($Cfg.source -eq 'auto') { 'Start Spotify, Apple Music or VLC' } else { "$label is not open (click here to switch)" })
+        $script:Known = $true; $script:Playing = $false; $script:Clock.key = ''; Sync-Glow
+        $el.Play.Content = [string][char]0xE768
+        Show-ArtBytes $null
+        Sync-Visible $false; Sync-Dance
+        return
+    }
+    $el.Source.Text = "$($Names[$st.kind])  -  $label"
+    $el.Title.Text = $(if ($st.title) { $st.title } else { 'Unknown' })
+    Update-Marquee
+    $el.Artist.Text = $(if ($st.note) { $st.note } else { $st.artist })
+    $script:Known = ($null -ne $st.playing)
+    # right after you press play / pause, the player can take a moment to report it: keep what you pressed
+    if ([Environment]::TickCount -ge $script:HoldUntil) {
+        $script:Playing = $(if ($script:Known) { [bool]$st.playing } else { $true })
+    }
+    if ($script:Known) {
+        $el.Play.Content = [string][char]$(if ($script:Playing) { 0xE769 } else { 0xE768 })
+        $el.Play.ToolTip = 'Play / pause  (Ctrl+Alt+Space or Ctrl+Alt+P)'
+    } else {
+        $el.Play.Content = [string][char]0xE768
+        $el.Play.ToolTip = 'Play / pause. VLC does not say whether it is paused: gear > Set up VLC for me fixes that.'
+    }
+    Set-Toggles $st.shuffle $st.repeat
+    $el.Shuffle.IsEnabled = [bool]$st.canShuffle
+    $el.Repeat.IsEnabled = [bool]$st.canRepeat
+    $wasPlaying = $script:GlowWas
+    Update-Clock $st
+    Song-Changed $st.key
+    Sync-Visible $script:Playing
+    Sync-Dance
+    if ($wasPlaying -ne $script:Playing) { $script:GlowWas = $script:Playing; Sync-Glow }
+}
+$script:GlowWas = $null
+
+function Draw-Progress {
+    $c = $script:Clock
+    $full = $el.ProgressRow.ActualWidth
+    if (-not $c.key -or $full -le 0) { $el.Progress.Width = 0; $el.Head.Visibility = 'Collapsed'; $el.ProgressRow.ToolTip = $null; return }
+    $pos = Clock-Pos
+    $el.Head.Visibility = $(if ($Cfg.animations) { 'Visible' } else { 'Collapsed' })
+    if ($c.len -gt 0) {
+        $f = [Math]::Max(0, [Math]::Min(1, $pos / $c.len))
+        $w = $full * $f
+        $el.Progress.Opacity = 1
+        $el.ProgressRow.ToolTip = ('{0:m\:ss} / {1:m\:ss}' -f [TimeSpan]::FromSeconds([int]$pos), [TimeSpan]::FromSeconds([int]$c.len))
+    } else {
+        # the player never said how long the song is: a soft full line, and the time so far
+        $w = $full
+        $el.Progress.Opacity = 0.35
+        $el.Head.Visibility = 'Collapsed'
+        $el.ProgressRow.ToolTip = ('{0:m\:ss} so far (this player does not say how long the song is)' -f [TimeSpan]::FromSeconds([int]$pos))
+    }
+    $el.Progress.Width = [Math]::Max(0, $w)
+    $el.Head.Margin = New-Object System.Windows.Thickness ([Math]::Max(0, [Math]::Min($full - 7, $w - 3.5))), 0, 0, 0
+}
+
+$timer = New-Object System.Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(100)
+$timer.Add_Tick({
+    try { Draw-Progress } catch { }
+    if ([Environment]::TickCount -lt $script:PopUntil -or $script:PopUntil -eq 0) { } else { $script:PopUntil = 0; Sync-Visible $script:Playing }
+    try { Apply-State } catch { Log "showing the player: $_" }
+})
+
+# --- hotkeys --------------------------------------------------------------------------------------------
+$script:HotTaken = @()
+# move the bar from the keyboard, without touching the mouse (handy in the game)
+function Nudge([int]$dx, [int]$dy) {
+    $Win.Left = [Math]::Max($wa.Left, [Math]::Min($wa.Right - 60, $Win.Left + $dx))
+    $Win.Top = [Math]::Max($wa.Top, [Math]::Min($wa.Bottom - 40, $Win.Top + $dy))
+    $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
+}
+$Hot = $null
+function Apply-Hotkeys {
+    if (-not $Hot) { return }
+    $Hot.Clear()
+    if (-not $Cfg.hotkeys) { return }
+    $MOD = 0x0001 -bor 0x0002          # Alt + Ctrl
+    $SH = $MOD -bor 0x0004             # + Shift
+    $keys = [ordered]@{
+        'Ctrl+Alt+Space play/pause' = @(1, $MOD, 0x20); 'Ctrl+Alt+P play/pause' = @(7, $MOD, 0x50)
+        'Ctrl+Alt+Right next' = @(2, $MOD, 0x27); 'Ctrl+Alt+Left previous' = @(3, $MOD, 0x25)
+        'Ctrl+Alt+Up volume' = @(4, $MOD, 0x26); 'Ctrl+Alt+Down volume' = @(5, $MOD, 0x28)
+        'Ctrl+Alt+M show/hide' = @(6, $MOD, 0x4D)
+        'Ctrl+Alt+Shift+arrows move the bar' = @(8, $SH, 0x25)
+    }
+    $taken = @()
+    foreach ($name in $keys.Keys) {
+        $k = $keys[$name]
+        if (-not $Hot.Add($k[0], $k[1], $k[2])) { $taken += $name }
+    }
+    $null = $Hot.Add(9, $SH, 0x27); $null = $Hot.Add(10, $SH, 0x26); $null = $Hot.Add(11, $SH, 0x28)
+    $script:HotTaken = $taken
+    if ($taken.Count -gt 0) { Log "hotkeys another program already uses: $($taken -join ', ')" }
+}
+try {
+    $Hot = New-Object NtHotkeys
+    $Hot.OnPress = [Action[int]] {
+        param($id)
+        switch ($id) {
+            1 { Do-Action 'toggle' }
+            7 { Do-Action 'toggle' }
+            8 { Nudge -30 0 }
+            9 { Nudge 30 0 }
+            10 { Nudge 0 -30 }
+            11 { Nudge 0 30 }
+            2 { Do-Action 'next' }
+            3 { Do-Action 'prev' }
+            4 { [NtWin]::Key([byte]0xAF) }
+            5 { [NtWin]::Key([byte]0xAE) }
+            6 { Toggle-Bar }
+        }
+    }
+    Apply-Hotkeys
+} catch { Log "hotkeys: $_" }
+
+# --- start with Windows: a shortcut in your Startup folder ---------------------------------------------
+$StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'NerdyTeK Music.lnk'
+function Set-Autostart([bool]$on) {
+    try {
+        if ($on) {
+            $sh = New-Object -ComObject WScript.Shell
+            $lnk = $sh.CreateShortcut($StartupLink)
+            $lnk.TargetPath = Join-Path $PSScriptRoot 'Start NerdyTeK Music.cmd'
+            $lnk.WorkingDirectory = $PSScriptRoot
+            $lnk.WindowStyle = 7
+            $lnk.Description = 'NerdyTeK Music bar'
+            $lnk.Save()
+        } elseif (Test-Path $StartupLink) { Remove-Item $StartupLink }
+    } catch { Log "start with Windows: $_" }
+}
+
+# --- the settings window --------------------------------------------------------------------------------
+[xml]$setXaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="NerdyTeK Music - Settings" Width="460" SizeToContent="Height" WindowStyle="None" AllowsTransparency="True"
+        Background="Transparent" Topmost="True" ResizeMode="NoResize" WindowStartupLocation="CenterScreen">
+  <Window.Resources>
+    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#F5F0E6"/><Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="13"/></Style>
+    <Style TargetType="CheckBox"><Setter Property="Foreground" Value="#F5F0E6"/><Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="13"/><Setter Property="Margin" Value="0,4,0,4"/></Style>
+    <Style TargetType="ComboBox"><Setter Property="FontSize" Value="13"/><Setter Property="Margin" Value="0,2,0,6"/></Style>
+    <Style TargetType="Button">
+      <Setter Property="Foreground" Value="#F5F0E6"/><Setter Property="FontFamily" Value="Segoe UI Semibold"/><Setter Property="FontSize" Value="12"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,6,6"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="#2A2526" CornerRadius="13" Padding="12,5,12,5">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#4A3A3B"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <Border x:Name="Frame" CornerRadius="18" Background="#F7141214" BorderBrush="#FF4D4D" BorderThickness="1" Padding="20,16,20,14">
+    <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="0,0,6,0">
+      <Grid x:Name="Head" Background="Transparent">
+        <StackPanel Orientation="Horizontal">
+          <Image x:Name="Badge" Width="30" Height="30" Margin="0,0,10,0"/>
+          <TextBlock Text="NerdyTeK Music" FontFamily="Segoe UI Semibold" FontSize="18" VerticalAlignment="Center"/>
+        </StackPanel>
+        <TextBlock x:Name="Ver" Text="" Foreground="#B8ADA3" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,36,0"/>
+        <Button x:Name="X" Content="&#xE711;" FontFamily="Segoe MDL2 Assets" FontSize="10" HorizontalAlignment="Right" Margin="0" ToolTip="Close settings. They are saved as you change them."/>
+      </Grid>
+
+      <TextBlock x:Name="H1" Text="LOOK" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,14,0,4"/>
+      <TextBlock Text="Theme" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="Theme"/>
+      <TextBlock Text="Size" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="Size"/>
+      <TextBlock Text="Who dances on the bar while music plays" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="Dancer"/>
+      <Grid Margin="0,0,0,6">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Button x:Name="PickFile" Content="Choose my own..." ToolTip="A picture, an animated GIF or a short video from your PC. It moves while your music plays."/>
+        <TextBlock x:Name="FileName" Grid.Column="1" Foreground="#B8ADA3" FontSize="11" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="4,0,0,6"/>
+      </Grid>
+      <TextBlock x:Name="OpacityLabel" Text="See-through when the mouse is not on it" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="Opacity" Minimum="0.2" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <CheckBox x:Name="ShowCover" Content="Show the cover"/>
+      <CheckBox x:Name="ShowProgress" Content="Show how far into the song (hover it for the time)"/>
+      <CheckBox x:Name="ShowShuffle" Content="Show the shuffle and repeat buttons"/>
+
+      <TextBlock x:Name="H6" Text="CUSTOMIZE" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
+      <TextBlock Text="My colour (border, dude, bars, progress line)" Foreground="#B8ADA3" FontSize="12"/>
+      <WrapPanel x:Name="Swatches" Margin="0,4,0,2"/>
+      <Grid Margin="0,0,0,6">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
+        <TextBlock Text="or my own (like #FF8800):  " Foreground="#B8ADA3" FontSize="12" VerticalAlignment="Center"/>
+        <TextBox x:Name="Hex" Grid.Column="1" Padding="4" MaxLength="7"/>
+      </Grid>
+      <TextBlock x:Name="BgLabel" Text="How solid the background is" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="BgAlpha" Minimum="0.3" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <TextBlock Text="Corners" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="CornerBox"/>
+      <CheckBox x:Name="Border" Content="Show the coloured border"/>
+      <CheckBox x:Name="ShowArtist" Content="Show the artist line"/>
+
+      <TextBlock x:Name="H7" Text="MOTION" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
+      <TextBlock Text="Animated border" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="BorderFx" ToolTip="Glow breathes while music plays. Spinning colour and Rainbow run round the edge. Uses a little more of your PC than Off."/>
+      <CheckBox x:Name="ScrollTitle" Content="Scroll song names that are too long to fit"/>
+      <CheckBox x:Name="Animations" Content="Animate new songs, button presses and the progress dot"/>
+      <CheckBox x:Name="LookupCovers" Content="Find missing covers and song lengths online"
+                ToolTip="When the player sends no cover or no song length (Apple Music often does not), the bar asks Apple's free iTunes search for the song's name and artist. Nothing else is sent."/>
+
+      <TextBlock x:Name="H2" Text="WHEN IT SHOWS" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
+      <CheckBox x:Name="PopOnChange" Content="Pop up for 5 seconds when the song changes (even when hidden)"/>
+      <CheckBox x:Name="HideWhenIdle" Content="Hide when nothing is playing"/>
+      <CheckBox x:Name="Locked" Content="Lock it in place (no dragging)"/>
+
+      <TextBlock x:Name="H3" Text="WHERE" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,6"/>
+      <WrapPanel>
+        <Button x:Name="PosTL" Content="Top left"/><Button x:Name="PosT" Content="Top middle"/><Button x:Name="PosTR" Content="Top right"/>
+        <Button x:Name="PosBL" Content="Bottom left"/><Button x:Name="PosB" Content="Bottom middle"/><Button x:Name="PosBR" Content="Bottom right"/>
+      </WrapPanel>
+
+      <TextBlock x:Name="H4" Text="PLAYER AND KEYS" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,8,0,4"/>
+      <TextBlock Text="Which player it controls" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="Source"/>
+      <CheckBox x:Name="Hotkeys" Content="Hotkeys: Ctrl+Alt + Space or P, Left, Right, Up, Down, M (Shift+arrows move the bar)"/>
+      <TextBlock x:Name="HotInfo" Foreground="#B8ADA3" FontSize="11" TextWrapping="Wrap" Margin="22,0,0,4"/>
+      <CheckBox x:Name="Autostart" Content="Start with Windows"/>
+
+      <TextBlock x:Name="H5" Text="VLC (OPTIONAL)" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
+      <TextBlock TextWrapping="Wrap" Foreground="#B8ADA3" FontSize="12"
+                 Text="Plain VLC does not say whether it is paused. Press Set up VLC for me once (then close and reopen VLC) and play / pause, shuffle, repeat and the progress line follow VLC exactly."/>
+      <Button x:Name="VlcSetup" Content="Set up VLC for me" HorizontalAlignment="Left" Margin="0,6,0,0"/>
+      <Grid Margin="0,6,0,0">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="90"/></Grid.ColumnDefinitions>
+        <PasswordBox x:Name="VlcPass" Grid.Column="0" Margin="0,0,8,0" Padding="4" ToolTip="VLC web remote password"/>
+        <TextBox x:Name="VlcPort" Grid.Column="1" Padding="4" ToolTip="VLC web remote port (8080 unless you changed it)"/>
+      </Grid>
+
+      <WrapPanel Margin="0,14,0,0">
+        <Button x:Name="OpenLog" Content="Open the log"/>
+        <Button x:Name="OpenFolder" Content="Open settings folder"/>
+        <Button x:Name="Reset" Content="Back to default"/>
+        <Button x:Name="Quit" Content="Close NerdyTeK Music"/>
+      </WrapPanel>
+    </StackPanel>
+    </ScrollViewer>
+  </Border>
+</Window>
+'@
+
+$script:SetWin = $null
+$script:S = @{}
+$script:SrcKeys = @('auto', 'spotify', 'apple', 'vlc')
+$script:Bind = @{ ShowCover = 'showCover'; ShowProgress = 'showProgress'; ShowShuffle = 'showShuffle'; PopOnChange = 'popOnChange'
+                  HideWhenIdle = 'hideWhenIdle'; Locked = 'locked'; Border = 'border'; ShowArtist = 'showArtist'
+                  ScrollTitle = 'scrollTitle'; Animations = 'animations'; LookupCovers = 'lookupCovers' }
+function Bg-Text { 'How solid the background is: {0:P0}' -f [double]$Cfg.bgAlpha }
+function File-Text { if ($Cfg.dancerFile) { [IO.Path]::GetFileName([string]$Cfg.dancerFile) } else { 'nothing chosen yet' } }
+
+# the settings window wears the theme too
+function Paint-Settings {
+    $S = $script:S
+    if (-not $S.Frame) { return }
+    $t = $Themes[[string]$Cfg.theme]; if (-not $t -or -not $t.bg) { $t = $Themes.horde }
+    $acc = $t.accent; if ([string]$Cfg.theme -eq 'player') { $acc = $PlayerAccent[$script:Kind]; if (-not $acc) { $acc = $PlayerAccent.other } }
+    $S.Frame.BorderBrush = Brush $acc
+    $S.Frame.Background = Brush ('#F7' + $t.bg.Substring(1))
+    $acc = Accent-Of $t
+    $S.Frame.BorderBrush = Brush $acc
+    foreach ($h in 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'H7') { $S[$h].Foreground = Brush $(if ([string]$Cfg.theme -eq 'player' -or [string]$Cfg.accent) { $acc } else { $t.gold }) }
+}
+
+function Opacity-Text { 'See-through when the mouse is not on it: {0:P0} visible' -f [double]$Cfg.idleOpacity }
+
+# switch on VLC's web remote in VLC's own settings file, with a password only this PC knows. A copy of the
+# file is kept next to it (vlcrc.nerdytek-backup). VLC reads it when it starts, so it must be restarted.
+function Setup-Vlc {
+    $rc = Join-Path $env:APPDATA 'vlc\vlcrc'
+    if (-not (Test-Path -LiteralPath $rc)) {
+        [System.Windows.MessageBox]::Show("I could not find VLC's settings file. Open VLC once, close it, and press this again.", 'NerdyTeK Music') | Out-Null
+        return
+    }
+    try {
+        $pw = [string]$Cfg.vlcPassword
+        if (-not $pw) { $pw = -join ((48..57) + (97..122) | Get-Random -Count 12 | ForEach-Object { [char]$_ }) }
+        Copy-Item -LiteralPath $rc -Destination "$rc.nerdytek-backup" -Force
+        $lines = [System.Collections.Generic.List[string]]([IO.File]::ReadAllLines($rc))
+        $doneIntf = $false; $donePass = $false
+        for ($i = 0; $i -lt $lines.Count; $i++) {
+            $l = $lines[$i]
+            if (-not $doneIntf -and $l -match '^#?extraintf=(.*)$') {
+                $cur = $(if ($l.StartsWith('#')) { '' } else { $Matches[1] })
+                $parts = @($cur -split ':' | Where-Object { $_ })
+                if ($parts -notcontains 'http') { $parts += 'http' }
+                $lines[$i] = 'extraintf=' + ($parts -join ':'); $doneIntf = $true
+            } elseif (-not $donePass -and $l -match '^#?http-password=') {
+                $lines[$i] = 'http-password=' + $pw; $donePass = $true
+            }
+        }
+        if (-not $doneIntf) { $lines.Add('[core]'); $lines.Add('extraintf=http') }
+        if (-not $donePass) { $lines.Add('[lua]'); $lines.Add('http-password=' + $pw) }
+        [IO.File]::WriteAllLines($rc, $lines, (New-Object System.Text.UTF8Encoding $false))
+        $Cfg.vlcPassword = $pw; $Cfg.vlcPort = 8080; Save-Cfg
+        $Shared.vlcPassword = $pw; $Shared.vlcPort = 8080
+        if ($script:S.VlcPass) { $script:S.VlcPass.Password = $pw; $script:S.VlcPort.Text = '8080' }
+        Log 'VLC web remote switched on'
+        [System.Windows.MessageBox]::Show("Done. Now close VLC completely and open it again.`n`n(If Windows asks whether VLC may use the network, either answer is fine: the bar only talks to VLC on this PC.)", 'NerdyTeK Music') | Out-Null
+    } catch {
+        Log "VLC setup: $_"
+        [System.Windows.MessageBox]::Show("That did not work: $_`nVLC's own file was not changed.", 'NerdyTeK Music') | Out-Null
+    }
+}
+
+# your own picture, GIF or video for the dancer spot
+function Pick-DancerFile {
+    $dlg = New-Object Microsoft.Win32.OpenFileDialog
+    $dlg.Title = 'Pick a picture, GIF or video for the dancer spot'
+    $dlg.Filter = 'Pictures, GIFs and videos|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.mp4;*.m4v;*.wmv;*.mov;*.avi|All files|*.*'
+    if ($Cfg.dancerFile) { try { $dlg.InitialDirectory = [IO.Path]::GetDirectoryName([string]$Cfg.dancerFile) } catch { } }
+    if ($dlg.ShowDialog()) {
+        $Cfg.dancerFile = $dlg.FileName
+        $Cfg.dancer = 'mine'
+        Save-Cfg
+        $script:LoadedMedia = $null
+        if ($script:S.FileName) { $script:S.FileName.Text = File-Text }
+        if ($script:S.Dancer) { $script:S.Dancer.SelectedIndex = [array]::IndexOf(@($Dancers.Keys), 'mine') }
+    }
+}
+
+# Every handler below reads the window's parts from $script:S. (A handler runs long after this function has
+# returned, so it can never rely on this function's own variables.)
+function Show-Settings {
+    if ($script:SetWin) { $script:SetWin.Activate(); return }
+    try {
+        $sw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $setXaml))
+        $script:S = @{}
+        foreach ($n in 'Badge', 'PickFile', 'FileName', 'H6', 'Swatches', 'Hex', 'BgLabel', 'BgAlpha', 'CornerBox', 'Border', 'ShowArtist',
+                       'Frame', 'Head', 'Ver', 'X', 'Theme', 'Size', 'Dancer', 'Opacity', 'OpacityLabel', 'ShowCover', 'ShowProgress', 'ShowShuffle',
+                       'PopOnChange', 'HideWhenIdle', 'Locked', 'PosTL', 'PosT', 'PosTR', 'PosBL', 'PosB', 'PosBR', 'Source', 'Hotkeys',
+                       'Autostart', 'VlcPass', 'VlcPort', 'VlcSetup', 'HotInfo', 'OpenLog', 'OpenFolder', 'Reset', 'Quit', 'H1', 'H2', 'H3', 'H4', 'H5',
+                       'H7', 'BorderFx', 'ScrollTitle', 'Animations', 'LookupCovers', 'Scroll') {
+            $script:S[$n] = $sw.FindName($n)
+        }
+        $S = $script:S
+        $script:SetWin = $sw
+        $S.Ver.Text = "v$Version"
+        $S.Scroll.MaxHeight = [Math]::Max(300, $wa.Height - 90)
+        foreach ($k in $BorderFxs.Keys) { $null = $S.BorderFx.Items.Add($BorderFxs[$k]) }
+        $S.BorderFx.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($BorderFxs.Keys), [string]$Cfg.borderFx))
+        if ($script:LogoImg) { $S.Badge.Source = $script:LogoImg; $sw.Icon = $script:LogoImg }
+        $S.FileName.Text = File-Text
+        $S.Hex.Text = [string]$Cfg.accent
+        $S.BgAlpha.Value = [double]$Cfg.bgAlpha
+        $S.BgLabel.Text = Bg-Text
+        foreach ($k in @('Round', 'Soft', 'Square')) { $null = $S.CornerBox.Items.Add($k) }
+        $S.CornerBox.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($Corners.Keys), [string]$Cfg.corners))
+        # the colour swatches: one round button each
+        foreach ($hex in $Swatches.Keys) {
+            $b = New-Object System.Windows.Controls.Button
+            $b.Content = $Swatches[$hex]
+            $b.Tag = $hex
+            $b.ToolTip = $(if ($hex) { "Use $($Swatches[$hex]) ($hex)" } else { 'Use the theme colour' })
+            if ($hex) { $b.Foreground = Brush $hex }
+            $b.Add_Click({
+                param($sender, $e)
+                $Cfg.accent = [string]$sender.Tag; Save-Cfg
+                $script:S.Hex.Text = [string]$Cfg.accent
+                Apply-Theme; Paint-Settings
+            })
+            $null = $S.Swatches.Children.Add($b)
+        }
+
+        # fill in what is set now (before the handlers are attached, so filling in changes nothing)
+        foreach ($k in $Themes.Keys) { $null = $S.Theme.Items.Add($Themes[$k].name) }
+        $S.Theme.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($Themes.Keys), [string]$Cfg.theme))
+        foreach ($k in @('Small', 'Normal', 'Large')) { $null = $S.Size.Items.Add($k) }
+        $S.Size.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($Sizes.Keys), [string]$Cfg.size))
+        foreach ($k in $Dancers.Keys) { $null = $S.Dancer.Items.Add($Dancers[$k]) }
+        $S.Dancer.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($Dancers.Keys), [string]$Cfg.dancer))
+        $S.Opacity.Value = [double]$Cfg.idleOpacity
+        $S.OpacityLabel.Text = Opacity-Text
+        foreach ($name in $script:Bind.Keys) { $S[$name].IsChecked = [bool]$Cfg.($script:Bind[$name]); $S[$name].Tag = $script:Bind[$name] }
+        foreach ($k in @('Auto (whatever is playing)', 'Spotify', 'Apple Music', 'VLC')) { $null = $S.Source.Items.Add($k) }
+        $S.Source.SelectedIndex = [Math]::Max(0, [array]::IndexOf($script:SrcKeys, [string]$Cfg.source))
+        $S.Hotkeys.IsChecked = [bool]$Cfg.hotkeys
+        $S.Autostart.IsChecked = (Test-Path $StartupLink)
+        $S.VlcPass.Password = [string]$Cfg.vlcPassword
+        $S.VlcPort.Text = [string]$Cfg.vlcPort
+        Paint-Settings
+
+        $S.Theme.Add_SelectionChanged({ $Cfg.theme = @($Themes.Keys)[$script:S.Theme.SelectedIndex]; Save-Cfg; Apply-Theme; Paint-Settings })
+        $S.Size.Add_SelectionChanged({ $Cfg.size = @($Sizes.Keys)[$script:S.Size.SelectedIndex]; Save-Cfg; Apply-Layout })
+        $S.Dancer.Add_SelectionChanged({
+            $Cfg.dancer = @($Dancers.Keys)[$script:S.Dancer.SelectedIndex]; Save-Cfg
+            if ($Cfg.dancer -eq 'mine' -and -not $Cfg.dancerFile) { Pick-DancerFile }
+            Apply-Layout
+        })
+        $S.PickFile.Add_Click({ Pick-DancerFile; Apply-Layout })
+        $S.Hex.Add_TextChanged({
+            $v = $script:S.Hex.Text.Trim()
+            if ($v -eq '' -or $v -match '^#[0-9A-Fa-f]{6}$') { $Cfg.accent = $v; Save-Cfg; Apply-Theme; Paint-Settings }
+        })
+        $S.BgAlpha.Add_ValueChanged({ $Cfg.bgAlpha = [Math]::Round($script:S.BgAlpha.Value, 2); Save-Cfg; $script:S.BgLabel.Text = Bg-Text; Apply-Theme })
+        $S.BorderFx.Add_SelectionChanged({ $Cfg.borderFx = @($BorderFxs.Keys)[$script:S.BorderFx.SelectedIndex]; Save-Cfg; Apply-Layout })
+        $S.CornerBox.Add_SelectionChanged({ $Cfg.corners = @($Corners.Keys)[$script:S.CornerBox.SelectedIndex]; Save-Cfg; Apply-Layout })
+        $S.Opacity.Add_ValueChanged({
+            $Cfg.idleOpacity = [Math]::Round($script:S.Opacity.Value, 2); Save-Cfg
+            $script:S.OpacityLabel.Text = Opacity-Text
+            $Win.Opacity = [double]$Cfg.idleOpacity
+        })
+        foreach ($name in $script:Bind.Keys) {
+            $S[$name].Add_Click({
+                param($sender, $e)
+                $Cfg.($sender.Tag) = [bool]$sender.IsChecked
+                Save-Cfg; Apply-Layout; Sync-Visible $script:Playing
+            })
+        }
+        $S.Source.Add_SelectionChanged({ $Cfg.source = $script:SrcKeys[$script:S.Source.SelectedIndex]; Save-Cfg; $Shared.source = [string]$Cfg.source })
+        $S.Hotkeys.Add_Click({ $Cfg.hotkeys = [bool]$script:S.Hotkeys.IsChecked; Save-Cfg; Apply-Hotkeys })
+        $S.Autostart.Add_Click({ Set-Autostart ([bool]$script:S.Autostart.IsChecked); $script:S.Autostart.IsChecked = (Test-Path $StartupLink) })
+        $S.VlcPass.Add_PasswordChanged({ $Cfg.vlcPassword = $script:S.VlcPass.Password; Save-Cfg; $Shared.vlcPassword = [string]$Cfg.vlcPassword })
+        $S.VlcPort.Add_TextChanged({ $p = 0; if ([int]::TryParse($script:S.VlcPort.Text, [ref]$p) -and $p -gt 0) { $Cfg.vlcPort = $p; Save-Cfg; $Shared.vlcPort = $p } })
+        $S.VlcSetup.Add_Click({ Setup-Vlc })
+        $S.HotInfo.Text = $(if ($script:HotTaken.Count -gt 0) { 'Another program already uses: ' + ($script:HotTaken -join ', ') + '. The others work.' } else { 'All hotkeys work.' })
+        $S.PosTL.Add_Click({ Place-At 'tl' }); $S.PosT.Add_Click({ Place-At 't' }); $S.PosTR.Add_Click({ Place-At 'tr' })
+        $S.PosBL.Add_Click({ Place-At 'bl' }); $S.PosB.Add_Click({ Place-At 'b' }); $S.PosBR.Add_Click({ Place-At 'br' })
+        $S.OpenLog.Add_Click({ if (Test-Path $LogFile) { Start-Process notepad.exe $LogFile } })
+        $S.OpenFolder.Add_Click({ Start-Process explorer.exe $Dir })
+        $S.Reset.Add_Click({
+            foreach ($k in $Defaults.Keys) { if ($k -ne 'x' -and $k -ne 'y' -and $k -ne 'vlcPassword' -and $k -ne 'dancerFile') { $Cfg.$k = $Defaults[$k] } }
+            Save-Cfg; Apply-Theme; Apply-Layout; Apply-Hotkeys; Sync-Visible $script:Playing
+            $script:SetWin.Close()
+            Show-Settings
+        })
+        $S.Quit.Add_Click({ $script:SetWin.Close(); $Win.Close() })
+        $S.X.Add_Click({ $script:SetWin.Close() })
+        $S.Head.Add_MouseLeftButtonDown({ try { $script:SetWin.DragMove() } catch { } })
+        $sw.Add_Closed({ $script:SetWin = $null; $script:S = @{} })
+        $sw.Show()
+        $sw.Activate()
+    } catch { Log "settings window: $_"; $script:SetWin = $null }
+}
+
+$Win.Add_Closed({
+    $timer.Stop()
+    $Shared.stop = $true
+    if ($Tray) { try { $Tray.Visible = $false; $Tray.Dispose() } catch { } }
+    if ($Hot) { $Hot.Dispose() }
+    if ($script:SetWin) { $script:SetWin.Close() }
+    $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
+    Log 'closed'
+})
+
+Start-Worker
+$timer.Start()
+try {
+    $app = New-Object System.Windows.Application
+    $app.ShutdownMode = 'OnMainWindowClose'
+    [void]$app.Run($Win)
+} catch {
+    Log "the bar stopped: $_"
+    [System.Windows.Forms.MessageBox]::Show("NerdyTeK Music stopped: $_`n`nThe details are in $LogFile", 'NerdyTeK Music') | Out-Null
+}
+$mutex.ReleaseMutex()
+# the helper thread must not keep the program alive after the bar is closed
+[Environment]::Exit(0)

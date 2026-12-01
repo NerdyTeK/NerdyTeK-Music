@@ -1,0 +1,39 @@
+# Builds the zip and publishes a GitHub release.
+# Start it from the Actions tab: Release -> Run workflow (or by pushing a tag named release-...).
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["release-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Zip the app
+        run: |
+          mkdir -p dist
+          v=$(grep -m1 '^\$Version = ' "NerdyTeK Music/NerdyTeK Music.ps1" | tr -d '\r' | sed "s/.*= '\(.*\)'.*/\1/")
+          if [ -z "$v" ]; then echo "could not read the version"; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          zip -qr "dist/NerdyTeK-Music-$v.zip" "NerdyTeK Music"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then tag="$GITHUB_REF_NAME"; else tag="release-$VERSION"; fi
+          if gh release view "$tag" >/dev/null 2>&1; then tag="$tag-$(date -u +%Y%m%d-%H%M)"; fi
+          printf '%s\n' \
+            "NerdyTeK Music $VERSION: a now-playing bar for Windows that floats on top of your game." \
+            "" \
+            "**Start it:** unzip anywhere and double-click **Start NerdyTeK Music.cmd**. Works with Apple Music, Spotify and VLC." \
+            "" \
+            "Free to use and share. All rights reserved by TeK (NerdyTeK)." > notes.md
+          gh release create "$tag" dist/*.zip --target "$GITHUB_SHA" --title "NerdyTeK Music $VERSION" --notes-file notes.md
