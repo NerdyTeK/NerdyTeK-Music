@@ -2,7 +2,7 @@
 
 ## 2026-12-02: NerdyTeK Music 1.6
 
-- The bars now listen to whichever speakers or headphones the music is actually coming out of, and switch by themselves when the sound moves (1.5 only listened to the default one, which is why the bars stayed flat).
+- The bars now listen to whichever speakers or headphones the music is actually coming out of, and switch by themselves when the sound moves. 1.5 only listened to the main output, the most likely reason the bars stayed flat.
 - If a player hides its sound from other programs, the bars follow the volume instead of lying flat.
 - Smooth everything: the full screen fades in and out, the cover grows into place, a new cover fades over the old one, the song name slides up, the background crossfades, and the progress line glides instead of stepping.
 - New motion: the cover beats with the bass, falling caps on top of the bars, and soft specks of light that float up faster when the music is loud.
