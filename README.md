@@ -15,7 +15,8 @@ It drives the music player you already use, so your playlists stay where they ar
 ## What it does
 
 - **The bar:** the album cover, the song and artist, play / pause, previous, next, shuffle and repeat, and a line showing how far into the song you are. Song names too long for the bar scroll along.
-- **Hotkeys that work in the game:** `Ctrl+Alt+P` play / pause, `Ctrl+Alt+←/→` previous / next, `Ctrl+Alt+↑/↓` volume, `Ctrl+Alt+M` show or hide the bar, `Ctrl+Alt+Shift+arrows` move it.
+- **Full screen with visuals:** `Ctrl+Alt+F` (or double-click the cover) fills the screen with the cover on a blurred copy of itself, the song and the time, and bars or a ring that move with the music. `Esc` leaves it.
+- **Hotkeys that work in the game:** `Ctrl+Alt+P` play / pause, `Ctrl+Alt+←/→` previous / next, `Ctrl+Alt+↑/↓` volume, `Ctrl+Alt+M` show or hide the bar, `Ctrl+Alt+F` full screen, `Ctrl+Alt+Shift+arrows` move it.
 - **Covers that always show:** when a player sends no cover or no song length, the bar can look them up in Apple's free iTunes search (you can turn that off).
 - **Make it yours:** eight colour themes or your own colour, three sizes, how see-through it is, round or square corners, and an animated border (a glow that breathes with the music, a spinning colour, or a rainbow).
 - **A little dancer:** a dude with headphones, equaliser bars, the TeK logo, or your own picture, GIF or video. It moves while the music plays.
@@ -38,6 +39,7 @@ Windows may warn about running a downloaded script. That's normal for any script
 - **Your music player:** it reads what's playing through Windows' own media controls (the same ones behind the volume pop-up) and presses play, pause, next and previous there. For VLC it talks to VLC's web remote on your own PC (`127.0.0.1`), only if you turn it on.
 - **The internet:** only Apple's public iTunes search (`itunes.apple.com`), only to find a missing cover or song length, and only the song's name and artist are sent. Turn it off in the settings and it never goes online.
 - **Your files:** its settings and a log in `%APPDATA%\NerdyTeK`. If you choose them: a shortcut in your Startup folder ("Start with Windows"), and VLC's settings file when you press "Set up VLC for me" (a backup copy is kept next to it).
+- **The sound:** only while the full screen is open, it listens to what your PC is playing (the way a screen recorder does) to move the visuals. Nothing is recorded, saved or sent.
 - **Your keyboard:** only the hotkeys listed above, registered the normal Windows way. It does not read anything else you type.
 
 It never touches the game: it doesn't read it, inject anything into it or press anything in it.

@@ -53,6 +53,20 @@ THE BAR
     gear. Auto follows whatever Windows says is playing - the Apple
     Music app from the Microsoft Store works that way.
 
+FULL SCREEN WITH VISUALS
+  Ctrl+Alt+F, double-click the cover on the bar, or right-click the bar
+  (or the icon by the clock) > "Full screen with visuals".
+  The cover, big, on a blurred copy of itself, with the song, the time
+  and play / pause / next / previous. Three looks (gear > Full screen):
+    Bars     bars along the bottom that move with the music
+    Ring     a ring of bars round the cover
+    Calm     no bars, only the cover's glow moves with the music
+  The bars follow the sound your PC is playing, low notes on the left.
+  After three seconds without the mouse moving, the buttons and the
+  pointer step aside. Esc, a double-click or Ctrl+Alt+F leaves it.
+  Space plays / pauses, Left / Right go to the previous / next song.
+  It covers the screen the bar is on. The bar steps aside meanwhile.
+
 THE GEAR (SETTINGS) - everything is here, nothing needs typing
   Look        Theme: the same eight as the NerdyTeK addons (Horde,
               Alliance, Forsaken, Goblin, Void, Forest, Frost, Graphite)
@@ -67,6 +81,8 @@ THE GEAR (SETTINGS) - everything is here, nothing needs typing
               the border, the dude, the bars and the progress line; how
               solid the background is; round, soft or square corners;
               the border on or off; the artist line on or off.
+  Full screen Go full screen now, which visuals (bars, ring, calm), and
+              whether the blurred cover behind it drifts slowly.
   When        Pop up for 5 seconds when the song changes (even when you
               hid it), hide when nothing is playing, lock it in place.
   Where       Six buttons: top left / middle / right, bottom left /
@@ -83,6 +99,7 @@ HOTKEYS (they work while you are in the game)
   Ctrl+Alt+Right   next song            Ctrl+Alt+Left   previous song
   Ctrl+Alt+Up      volume up            Ctrl+Alt+Down   volume down
   Ctrl+Alt+M       hide / show the bar
+  Ctrl+Alt+F       full screen with visuals (again to leave)
   Ctrl+Alt+Shift + arrows   move the bar
   (Volume is the Windows volume. If your keyboard has media keys, they
   work in the game too.)
