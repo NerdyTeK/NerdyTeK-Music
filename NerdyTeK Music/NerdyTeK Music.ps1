@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.5'
+$Version = '1.6'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -1216,15 +1216,17 @@ $timer.Add_Tick({
     </Style>
   </Window.Resources>
   <Grid x:Name="Root" ClipToBounds="True" Background="Black">
-    <Image x:Name="BgArt" Stretch="UniformToFill" Opacity="0.6" RenderTransformOrigin="0.5,0.5">
-      <Image.Effect><BlurEffect Radius="80" RenderingBias="Performance"/></Image.Effect>
-      <Image.RenderTransform>
+    <Grid x:Name="BgHost" Opacity="0.6" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
+      <Grid.Effect><BlurEffect Radius="80" RenderingBias="Performance"/></Grid.Effect>
+      <Grid.RenderTransform>
         <TransformGroup>
           <ScaleTransform x:Name="BgZoom" ScaleX="1.25" ScaleY="1.25"/>
           <TranslateTransform x:Name="BgShift"/>
         </TransformGroup>
-      </Image.RenderTransform>
-    </Image>
+      </Grid.RenderTransform>
+      <Image x:Name="BgArtA" Stretch="UniformToFill"/>
+      <Image x:Name="BgArtB" Stretch="UniformToFill" Opacity="0"/>
+    </Grid>
     <Rectangle IsHitTestVisible="False">
       <Rectangle.Fill>
         <RadialGradientBrush RadiusX="0.8" RadiusY="0.8">
@@ -1233,18 +1235,33 @@ $timer.Add_Tick({
         </RadialGradientBrush>
       </Rectangle.Fill>
     </Rectangle>
-    <Canvas x:Name="BarsCanvas" VerticalAlignment="Bottom" Height="240" Margin="60,0,60,0" IsHitTestVisible="False" Opacity="0.85"/>
+    <Canvas x:Name="DustCanvas" IsHitTestVisible="False"/>
+    <Canvas x:Name="BarsCanvas" VerticalAlignment="Bottom" Height="240" Margin="70,0,70,34" IsHitTestVisible="False" Opacity="0.9"/>
+    <Rectangle VerticalAlignment="Bottom" Height="60" IsHitTestVisible="False">
+      <Rectangle.Fill>
+        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+          <GradientStop Color="#00000000" Offset="0"/>
+          <GradientStop Color="#B3000000" Offset="1"/>
+        </LinearGradientBrush>
+      </Rectangle.Fill>
+    </Rectangle>
     <Canvas x:Name="RingCanvas" IsHitTestVisible="False"/>
     <StackPanel x:Name="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,70">
-      <Border x:Name="CoverBox" Width="420" Height="420" CornerRadius="22" Background="#22FFFFFF" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center">
-        <Border.Effect><DropShadowEffect x:Name="CoverGlow" ShadowDepth="0" BlurRadius="60" Opacity="0.5" Color="#FF4D4D"/></Border.Effect>
-        <Border.RenderTransform><ScaleTransform x:Name="CoverPulse" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
-        <Image x:Name="NoArtLogo" Width="160" Height="160" Opacity="0.85"/>
-      </Border>
+      <Grid x:Name="CoverWrap" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+        <Grid.RenderTransform><ScaleTransform x:Name="CoverIn" ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
+        <Border x:Name="CoverBox" Width="420" Height="420" CornerRadius="22" Background="#22FFFFFF" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center">
+          <Border.Effect><DropShadowEffect x:Name="CoverGlow" ShadowDepth="0" BlurRadius="60" Opacity="0.5" Color="#FF4D4D"/></Border.Effect>
+          <Border.RenderTransform><ScaleTransform x:Name="CoverPulse" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
+          <Image x:Name="NoArtLogo" Width="160" Height="160" Opacity="0.85"/>
+        </Border>
+      </Grid>
+      <StackPanel x:Name="SongText">
+      <StackPanel.RenderTransform><TranslateTransform x:Name="SongShift"/></StackPanel.RenderTransform>
       <TextBlock x:Name="STitle" Margin="0,34,0,0" FontFamily="Segoe UI Semibold" FontSize="40" Foreground="White"
                  HorizontalAlignment="Center" TextAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="1100"/>
       <TextBlock x:Name="SArtist" Margin="0,6,0,0" FontFamily="Segoe UI" FontSize="22" Foreground="#CCFFFFFF"
                  HorizontalAlignment="Center" TextAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="1100"/>
+      </StackPanel>
       <Grid x:Name="SProgRow" Width="560" Margin="0,26,0,0" HorizontalAlignment="Center">
         <Grid.RowDefinitions><RowDefinition Height="6"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Border Background="#33FFFFFF" CornerRadius="3"/>
@@ -1254,7 +1271,9 @@ $timer.Add_Tick({
       </Grid>
       <StackPanel x:Name="SControls" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,18,0,0">
         <Button x:Name="SPrev" Style="{StaticResource Big}" Content="&#xE892;" ToolTip="Previous (Left arrow)"/>
-        <Button x:Name="SPlay" Style="{StaticResource Big}" Content="&#xE768;" Width="74" Height="74" FontSize="28" ToolTip="Play / pause (Space)"/>
+        <Button x:Name="SPlay" Style="{StaticResource Big}" Content="&#xE768;" Width="74" Height="74" FontSize="28" ToolTip="Play / pause (Space)" RenderTransformOrigin="0.5,0.5">
+          <Button.RenderTransform><ScaleTransform x:Name="SPlayZoom" ScaleX="1" ScaleY="1"/></Button.RenderTransform>
+        </Button>
         <Button x:Name="SNext" Style="{StaticResource Big}" Content="&#xE893;" ToolTip="Next (Right arrow)"/>
       </StackPanel>
     </StackPanel>
@@ -1283,6 +1302,10 @@ $script:StageMoved = 0
 $script:StageOpened = 0
 $script:StageWarned = $false
 $script:StageLogged = $false
+$script:StageSong = $null
+$script:StageIdle = $false
+$script:StageBg = 'A'
+$script:StageFade = $null
 
 function Stage-Mode { switch ([string]$Cfg.fsViz) { 'ring' { 1 } 'calm' { 2 } default { 0 } } }
 
@@ -1334,13 +1357,24 @@ function Stage-Art($art) {
         $br.Freeze()
         $St.CoverBox.Background = $br
         $St.NoArtLogo.Visibility = 'Collapsed'
-        $St.BgArt.Source = $img
     } else {
         $St.CoverBox.Background = Brush '#22FFFFFF'
         $St.NoArtLogo.Visibility = 'Visible'
-        $St.BgArt.Source = $script:LogoImg
     }
-    if ($Cfg.animations) { $St.CoverBox.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0.25 1 600 (Ease-Out))) }
+    # the blurred background: the new picture fades in over the old one
+    $op = [System.Windows.UIElement]::OpacityProperty
+    $in = $(if ($script:StageBg -eq 'A') { $St.BgArtB } else { $St.BgArtA })
+    $out = $(if ($script:StageBg -eq 'A') { $St.BgArtA } else { $St.BgArtB })
+    $script:StageBg = $(if ($script:StageBg -eq 'A') { 'B' } else { 'A' })
+    $in.Source = $(if ($img) { $img } else { $script:LogoImg })
+    if ($Cfg.animations) {
+        $in.BeginAnimation($op, (Tween $in.Opacity 1 1400 (Ease-Out)))
+        $out.BeginAnimation($op, (Tween $out.Opacity 0 1400 (Ease-Out)))
+        $St.CoverBox.BeginAnimation($op, (Tween 0.2 1 700 (Ease-Out)))
+        $z = Tween 0.92 1 900 (New-Object System.Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.3 })
+        $St.CoverIn.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $z)
+        $St.CoverIn.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $z)
+    } else { $in.BeginAnimation($op, $null); $out.BeginAnimation($op, $null); $in.Opacity = 1; $out.Opacity = 0 }
 }
 
 function Open-Stage {
@@ -1348,7 +1382,9 @@ function Open-Stage {
     try {
         $sw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $stageXaml))
         $script:St = @{}
-        foreach ($n in 'Root', 'BgArt', 'BgZoom', 'BgShift', 'BarsCanvas', 'RingCanvas', 'CoverBox', 'CoverGlow', 'CoverPulse', 'NoArtLogo',
+        Finish-StageFade
+        foreach ($n in 'Root', 'BgHost', 'BgArtA', 'BgArtB', 'BgZoom', 'BgShift', 'DustCanvas', 'BarsCanvas', 'RingCanvas', 'CoverWrap', 'CoverIn',
+                       'CoverBox', 'CoverGlow', 'CoverPulse', 'NoArtLogo', 'SongText', 'SongShift', 'SPlayZoom',
                        'STitle', 'SArtist', 'SProgRow', 'SProg', 'SPos', 'SLen', 'SControls', 'SPrev', 'SPlay', 'SNext', 'SHeader',
                        'SLogo', 'SSource', 'STopRight', 'SClock', 'SClose', 'SHint') {
             $script:St[$n] = $sw.FindName($n)
@@ -1373,14 +1409,14 @@ function Open-Stage {
         if ($script:LogoImg) { $St.SLogo.Source = $script:LogoImg; $St.NoArtLogo.Source = $script:LogoImg; $sw.Icon = $script:LogoImg }
 
         $St.SPrev.Add_Click({ Do-Action 'prev' })
-        $St.SPlay.Add_Click({ Do-Action 'toggle' })
+        $St.SPlay.Add_Click({ Do-Action 'toggle'; Animate-Press $script:St.SPlayZoom })
         $St.SNext.Add_Click({ Do-Action 'next' })
         $St.SClose.Add_Click({ Close-Stage })
         $sw.Add_KeyDown({
             param($sender, $e)
             switch ([string]$e.Key) {
                 'Escape' { Close-Stage }
-                'Space' { Do-Action 'toggle' }
+                'Space' { Do-Action 'toggle'; Animate-Press $script:St.SPlayZoom }
                 'Right' { Do-Action 'next' }
                 'Left' { Do-Action 'prev' }
             }
@@ -1388,7 +1424,8 @@ function Open-Stage {
         # (the buttons keep their own clicks, so a double-click on one of them does not close it)
         $St.Root.Add_MouseLeftButtonDown({ param($sender, $e) if ($e.ClickCount -ge 2) { Close-Stage } })
         $sw.Add_MouseMove({ $script:StageMoved = [Environment]::TickCount })
-        $sw.Add_Closed({ if ($script:StageWin) { Close-Stage } })
+        # closed some other way (Alt+F4): tidy up straight away
+        $sw.Add_Closed({ if ($script:StageWin) { $script:StageWin = $null; Stage-Cleanup; $script:St = @{}; Sync-Visible $script:Playing } })
 
         $script:StageWin = $sw
         $script:StageArtKey = '-'
@@ -1398,15 +1435,26 @@ function Open-Stage {
         if ($script:StageOk) {
             try {
                 [NtStage.Audio]::Start()
-                $script:Viz = New-Object NtStage.Viz $St.BarsCanvas, $St.RingCanvas, $St.CoverBox, $St.CoverGlow, $St.CoverPulse
+                $script:Viz = New-Object NtStage.Viz $St.BarsCanvas, $St.RingCanvas, $St.DustCanvas, $St.CoverBox, $St.BgHost, $St.CoverGlow, $St.CoverPulse
                 $script:Viz.SetMode([int](Stage-Mode))
+                $script:Viz.AttachProgress($St.SProg, [double]$St.SProgRow.Width)
                 $script:Viz.Start()
             } catch { Log "full screen visuals: $_"; $script:Viz = $null }
         }
-        if (-not $script:Viz) { $St.BarsCanvas.Visibility = 'Collapsed'; $St.RingCanvas.Visibility = 'Collapsed' }
+        if (-not $script:Viz) { $St.BarsCanvas.Visibility = 'Collapsed'; $St.RingCanvas.Visibility = 'Collapsed'; $St.DustCanvas.Visibility = 'Collapsed' }
+        $script:StageSong = $null
+        $script:StageIdle = $false
         Paint-Stage
         Start-Drift
         Sync-Visible $script:Playing
+        # it fades in, and the cover grows into place
+        if ($Cfg.animations) {
+            $St.Root.Opacity = 0
+            $St.Root.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0 1 450 (Ease-Out)))
+            $g = Tween 0.8 1 900 (New-Object System.Windows.Media.Animation.BackEase -Property @{ EasingMode = 'EaseOut'; Amplitude = 0.35 })
+            $St.CoverIn.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $g)
+            $St.CoverIn.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $g)
+        }
         $sw.Show()
         $sw.Activate()
         Sync-Stage
@@ -1419,16 +1467,35 @@ function Open-Stage {
     }
 }
 
+function Stage-Cleanup {
+    try { if ($script:Viz) { $script:Viz.Stop() } } catch { }
+    $script:Viz = $null
+    if ($script:StageOk) { try { [NtStage.Audio]::Stop() } catch { } }
+}
+# a fade that is still running when the full screen is opened again finishes at once
+function Finish-StageFade {
+    $f = $script:StageFade
+    if (-not $f) { return }
+    $script:StageFade = $null
+    try { $f.timer.Stop() } catch { }
+    Stage-Cleanup
+    try { $f.win.Close() } catch { }
+}
 function Close-Stage {
     $sw = $script:StageWin
     if (-not $sw) { return }
     $script:StageWin = $null
-    try { if ($script:Viz) { $script:Viz.Stop() } } catch { }
-    $script:Viz = $null
-    if ($script:StageOk) { try { [NtStage.Audio]::Stop() } catch { } }
-    try { $sw.Close() } catch { }
+    $root = $script:St.Root
     $script:St = @{}
     Sync-Visible $script:Playing
+    if (-not $Cfg.animations -or -not $root) { Stage-Cleanup; try { $sw.Close() } catch { }; return }
+    # fade out, then close (a timer, so it always finishes even if the animation is cut short)
+    try { $root.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween $root.Opacity 0 280 $null)) } catch { }
+    $t = New-Object System.Windows.Threading.DispatcherTimer
+    $t.Interval = [TimeSpan]::FromMilliseconds(300)
+    $script:StageFade = @{ win = $sw; timer = $t }
+    $t.Add_Tick({ Finish-StageFade })
+    $t.Start()
 }
 function Toggle-Stage { if ($script:StageWin) { Close-Stage } else { Open-Stage } }
 
@@ -1439,6 +1506,16 @@ function Fmt-Time($sec) { '{0:m\:ss}' -f [TimeSpan]::FromSeconds([int][Math]::Ma
 function Sync-Stage {
     $St = $script:St
     if (-not $script:StageWin -or -not $St.STitle) { return }
+    $song = [string]$el.Title.Text + '|' + [string]$el.Artist.Text
+    if ($song -ne $script:StageSong) {
+        $first = ($null -eq $script:StageSong)
+        $script:StageSong = $song
+        if ($Cfg.animations -and -not $first) {
+            # the new song's name slides up into place
+            $St.SongText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0 1 650 (Ease-Out)))
+            $St.SongShift.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, (Tween 26 0 650 (Ease-Out)))
+        }
+    }
     $St.STitle.Text = $el.Title.Text
     $St.SArtist.Text = $(if ($Cfg.showArtist) { $el.Artist.Text } else { '' })
     $St.SSource.Text = $el.Source.Text
@@ -1451,24 +1528,35 @@ function Sync-Stage {
     if ($c.key) {
         $pos = Clock-Pos
         $St.SPos.Text = Fmt-Time $pos
-        if ($c.len -gt 0) {
-            $St.SLen.Text = Fmt-Time $c.len
-            $St.SProg.Width = $St.SProgRow.Width * [Math]::Max(0, [Math]::Min(1, $pos / $c.len))
-        } else { $St.SLen.Text = ''; $St.SProg.Width = 0 }
-    } else { $St.SPos.Text = ''; $St.SLen.Text = ''; $St.SProg.Width = 0 }
-    $idle = ([Environment]::TickCount - $script:StageMoved) -gt 3000
-    $want = $(if ($idle) { 0.0 } else { 1.0 })
-    foreach ($n in 'SControls', 'SHeader', 'STopRight', 'SHint') {
-        $cur = $St[$n].Opacity
-        $St[$n].Opacity = $cur + ($want - $cur) * 0.3
+        $St.SLen.Text = $(if ($c.len -gt 0) { Fmt-Time $c.len } else { '' })
+        # the line itself is drawn every frame by the visuals, so it glides instead of stepping
+        if ($script:Viz) { $script:Viz.SetProgress([double]$pos, [double]$c.len, [bool]($script:Playing -and $c.playing)) }
+        elseif ($c.len -gt 0) { $St.SProg.Width = $St.SProgRow.Width * [Math]::Max(0, [Math]::Min(1, $pos / $c.len)) }
+        else { $St.SProg.Width = 0 }
+    } else {
+        $St.SPos.Text = ''; $St.SLen.Text = ''
+        if ($script:Viz) { $script:Viz.SetProgress(0.0, 0.0, $false) } else { $St.SProg.Width = 0 }
     }
-    $script:StageWin.Cursor = $(if ($idle) { [System.Windows.Input.Cursors]::None } else { $null })
+    $idle = ([Environment]::TickCount - $script:StageMoved) -gt 3000
+    if ($idle -ne $script:StageIdle) {
+        $script:StageIdle = $idle
+        $want = $(if ($idle) { 0.0 } else { 1.0 })
+        $ms = $(if ($idle) { 900 } else { 250 })
+        foreach ($n in 'SControls', 'SHeader', 'STopRight', 'SHint') {
+            $St[$n].BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween $St[$n].Opacity $want $ms (Ease-Out)))
+        }
+        $script:StageWin.Cursor = $(if ($idle) { [System.Windows.Input.Cursors]::None } else { $null })
+    }
     if ($script:Viz) { $script:Viz.Playing = [bool]$script:Playing }
+    if ($script:StageLogged -eq $true -and $script:StageOk -and ([Environment]::TickCount - $script:StageOpened) -gt 12000) {
+        $script:StageLogged = 'twice'
+        Log ("full screen, 12 s in: sound reader = " + [NtStage.Audio]::Mode + '; ' + [NtStage.Audio]::Info)
+    }
     if (-not $script:StageLogged -and ([Environment]::TickCount - $script:StageOpened) -gt 2500) {
         $script:StageLogged = $true
         if ($script:StageOk) {
             $why = [NtStage.Audio]::Error
-            Log ("full screen: sound reader = " + [NtStage.Audio]::Mode + $(if ($why) { " ($why)" } else { '' }))
+            Log ("full screen: sound reader = " + [NtStage.Audio]::Mode + $(if ($why) { " ($why)" } else { '' }) + '; ' + [NtStage.Audio]::Info)
         } else { Log 'full screen: no visuals (Stage.cs did not compile, see above)' }
     }
 }
@@ -1874,7 +1962,8 @@ $Win.Add_Closed({
     if ($Tray) { try { $Tray.Visible = $false; $Tray.Dispose() } catch { } }
     if ($Hot) { $Hot.Dispose() }
     if ($script:SetWin) { $script:SetWin.Close() }
-    if ($script:StageWin) { Close-Stage }
+    if ($script:StageWin) { $w2 = $script:StageWin; $script:StageWin = $null; Stage-Cleanup; try { $w2.Close() } catch { } }
+    Finish-StageFade
     $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
     Log 'closed'
 })

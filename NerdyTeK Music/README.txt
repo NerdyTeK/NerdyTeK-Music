@@ -61,7 +61,11 @@ FULL SCREEN WITH VISUALS
     Bars     bars along the bottom that move with the music
     Ring     a ring of bars round the cover
     Calm     no bars, only the cover's glow moves with the music
-  The bars follow the sound your PC is playing, low notes on the left.
+  The bars follow the sound your PC is playing, low notes on the left,
+  from whichever speakers or headphones the music comes out of. The
+  cover beats and glows with the bass, soft specks float up faster when
+  it is loud, the background breathes, and every change (a new song, a
+  new cover, opening and closing) fades and slides instead of jumping.
   After three seconds without the mouse moving, the buttons and the
   pointer step aside. Esc, a double-click or Ctrl+Alt+F leaves it.
   Space plays / pauses, Left / Right go to the previous / next song.
