@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.6'
+$Version = '1.7'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -45,7 +45,8 @@ $Defaults = [ordered]@{
     popOnChange = $true; hideWhenIdle = $false; locked = $false; hotkeys = $true; hidden = $false; dancer = 'dude'; dancerFile = ''
     accent = ''; bgAlpha = 0.94; corners = 'round'; border = $true; showArtist = $true
     scrollTitle = $true; animations = $true; borderFx = 'none'; lookupCovers = $true
-    fsViz = 'bars'; fsDrift = $true
+    fsViz = 'bars'; fsDrift = $true; fsColor = 'theme'; fsLively = 1.0; fsSmooth = 0.6; fsCount = 64; fsGlow = 1.0; fsBright = 0.55
+    fsCaps = $true; fsDust = $true; fsBeat = $true; fsSpin = $false; fsClock = $true
 }
 $Cfg = New-Object psobject
 foreach ($k in $Defaults.Keys) { $Cfg | Add-Member -NotePropertyName $k -NotePropertyValue $Defaults[$k] }
@@ -72,6 +73,8 @@ public static class NtWin {
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
+    // its own name on the taskbar, so it gets its own button with the TeK icon instead of sitting under PowerShell
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     // a window that can be clicked without taking the keyboard from the game, and is not on the taskbar
     public static void NoActivate(IntPtr h) {
         int ex = GetWindowLong(h, -20);
@@ -95,6 +98,8 @@ public class NtHotkeys : NativeWindow, IDisposable {
     public void Dispose() { Clear(); DestroyHandle(); }
 }
 '@
+
+try { $null = [NtWin]::SetCurrentProcessExplicitAppUserModelID('NerdyTeK.Music') } catch { }
 
 # --- full screen visuals: the sound reader and the drawing are C# (Stage.cs, next to this file) -------------
 # Compiled here, so there is nothing extra to install. If it cannot be compiled the full screen still works,
@@ -127,7 +132,8 @@ $PlayerAccent = @{ spotify = '#1ED760'; apple = '#FA2D48'; vlc = '#FF8800'; othe
 $Sizes = [ordered]@{ small = 0.85; normal = 1.0; large = 1.25 }
 $Dancers = [ordered]@{ dude = 'The little dude'; bars = 'Dancing bars'; tek = 'My TeK logo (animated)'; mine = 'My own picture, GIF or video'; none = 'Nobody' }
 $Corners = [ordered]@{ round = 18; soft = 10; square = 3 }
-$StageVizes = [ordered]@{ bars = 'Bars that move with the music'; ring = 'A ring round the cover'; calm = 'Calm (only the glow moves)' }
+$StageVizes = [ordered]@{ bars = 'Bars along the bottom'; mirror = 'Mirrored bars (low notes in the middle)'; wave = 'A smooth wave'; ring = 'A ring round the cover'; calm = 'Calm (only the glow and the light move)' }
+$StageColors = [ordered]@{ theme = 'My colour (the theme)'; cover = 'The colour of the cover'; rainbow = 'Rainbow'; white = 'My colour fading to white' }
 $BorderFxs = [ordered]@{ none = 'Off'; glow = 'Glow (pulses while music plays)'; spin = 'Spinning colour'; rainbow = 'Rainbow' }
 $Swatches = [ordered]@{ '' = 'Theme'; '#FF4D4D' = 'Red'; '#FF8A1F' = 'Orange'; '#FFD12E' = 'Gold'; '#5BE05B' = 'Green'; '#3FD6E0' = 'Cyan'; '#5B9BFF' = 'Blue'; '#B37DFF' = 'Purple'; '#FF6FB5' = 'Pink'; '#F2F2F2' = 'White' }
 
@@ -618,6 +624,7 @@ function Do-Action([string]$what) {
         </Button>
         <Button x:Name="Next" Style="{StaticResource Btn}" Content="&#xE893;" Margin="0,0,4,0" ToolTip="Next  (Ctrl+Alt+Right)"/>
         <Button x:Name="Repeat" Style="{StaticResource Btn}" Content="&#xE8EE;" FontSize="13" Margin="0,0,4,0" ToolTip="Repeat: off, whole list, this song"/>
+        <Button x:Name="Full" Style="{StaticResource Btn}" Content="&#xE740;" FontSize="13" Margin="0,0,4,0" ToolTip="Full screen with visuals  (Ctrl+Alt+F, or double-click the cover)"/>
         <StackPanel Orientation="Vertical" VerticalAlignment="Center">
           <Button x:Name="Close" Style="{StaticResource Mini}" Content="&#xE711;" Margin="0,0,0,3" ToolTip="Close NerdyTeK Music"/>
           <Button x:Name="Gear" Style="{StaticResource Mini}" Content="&#xE713;" ToolTip="Settings: themes, colours, dancer, size, hotkeys, VLC"/>
@@ -635,7 +642,7 @@ function Do-Action([string]$what) {
 $Win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $el = @{}
 foreach ($n in 'Close', 'Card', 'Zoom', 'DancerBox', 'Dude', 'Bars', 'Vid', 'Pic', 'Logo', 'Cover', 'Art', 'NoArt', 'Source', 'Title', 'Artist', 'Shuffle', 'Prev', 'Play', 'Next', 'Repeat', 'Gear', 'Grip', 'ProgressRow', 'Progress',
-             'TitleClip', 'TitleShift', 'GripShift', 'CoverZoom', 'PlayZoom', 'Head') {
+             'TitleClip', 'TitleShift', 'GripShift', 'CoverZoom', 'PlayZoom', 'Head', 'Full') {
     $el[$n] = $Win.FindName($n)
 }
 $BC = New-Object System.Windows.Media.BrushConverter
@@ -952,19 +959,24 @@ try {
 $Win.Add_MouseEnter({ $Win.Opacity = 1.0 })
 $Win.Add_MouseLeave({ $Win.Opacity = [double]$Cfg.idleOpacity })
 # drag it from ANYWHERE that is not a button (the buttons keep their clicks to themselves)
+# a double-click on the cover opens the full screen. (1.5 asked WPF for the click count, but the drag that
+# starts on the first click swallows it, so the second click never counted as a double-click: timed here.)
+$script:LastDown = 0
 $el.Card.Add_MouseLeftButtonDown({
+    $now = [Environment]::TickCount
+    if ($el.Cover.IsMouseOver -and ($now - $script:LastDown) -lt 450) { $script:LastDown = 0; Toggle-Stage; return }
+    $script:LastDown = $now
     if ($Cfg.locked) { return }
     try { $Win.DragMove() } catch { }
     $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
 })
 $el.Close.Add_Click({ Quit-App })
-# double-click the cover: full screen
-$el.Cover.Add_PreviewMouseLeftButtonDown({ param($sender, $e) if ($e.ClickCount -ge 2) { $e.Handled = $true; Toggle-Stage } })
 $el.Prev.Add_Click({ Do-Action 'prev' })
 $el.Play.Add_Click({ Do-Action 'toggle' })
 $el.Next.Add_Click({ Do-Action 'next' })
 $el.Shuffle.Add_Click({ Do-Action 'shuffle' })
 $el.Repeat.Add_Click({ Do-Action 'repeat' })
+$el.Full.Add_Click({ Toggle-Stage })
 $el.Gear.Add_Click({ Show-Settings })
 
 # --- getting out, and getting at it: the X, a right-click menu on the bar, and an icon by the clock -----------
@@ -1015,6 +1027,35 @@ try {
     $Tray.Add_MouseClick({ param($sender, $e) if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Toggle-Bar } })
     $Tray.Visible = $true
 } catch { Log "tray icon: $_" }
+
+# --- its own button on the taskbar, with the TeK icon (instead of a PowerShell window) -----------------------
+# A tiny window kept minimized and out of sight. Clicking its taskbar button opens or closes the full screen;
+# right-click > Close window closes NerdyTeK Music. Made once the bar has loaded.
+$script:TaskWin = $null
+function Make-TaskButton {
+    if ($script:TaskWin) { return }
+    try {
+        $tw = New-Object System.Windows.Window
+        $tw.Title = 'NerdyTeK Music'
+        $tw.WindowStyle = 'None'; $tw.AllowsTransparency = $true
+        $tw.Background = [System.Windows.Media.Brushes]::Transparent
+        $tw.Width = 1; $tw.Height = 1; $tw.Left = -32000; $tw.Top = -32000
+        $tw.ShowInTaskbar = $true; $tw.ShowActivated = $false; $tw.ResizeMode = 'CanMinimize'
+        $icoPath = Join-Path $MediaDir 'tek.ico'
+        if (Test-Path -LiteralPath $icoPath) { $tw.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object Uri $icoPath)) }
+        $tw.Add_StateChanged({
+            if ($script:TaskWin -and $script:TaskWin.WindowState -ne 'Minimized') {
+                $script:TaskWin.Dispatcher.BeginInvoke([Action] { $script:TaskWin.WindowState = 'Minimized' }) | Out-Null
+                Toggle-Stage
+            }
+        })
+        $tw.Add_Closing({ if (-not $script:Quitting) { Quit-App } })
+        $tw.WindowState = 'Minimized'
+        $tw.Show()
+        $script:TaskWin = $tw
+    } catch { Log "taskbar button: $_" }
+}
+$Win.Add_Loaded({ Make-TaskButton })
 
 # --- show / hide: by you (Ctrl+Alt+M), when nothing plays, and a short pop-up when the song changes -----------
 $script:PopUntil = 0
@@ -1108,7 +1149,12 @@ function Update-Clock($st) {
 # the helper's latest answer -> the bar. Never waits for anything.
 function Apply-State {
     $st = $Shared.state
-    if ($Shared.art -and $Shared.art.key -ne $script:LastArtKey) { $script:LastArtKey = $Shared.art.key; Show-ArtBytes $Shared.art }
+    # (the key alone was not enough: a cover found online arrives later for the SAME song, and 1.6 ignored it,
+    # so the bar kept showing the TeK logo while the full screen had the cover)
+    if ($Shared.art) {
+        $ak = [string]$Shared.art.key + '|' + $(if ($Shared.art.bytes) { $Shared.art.bytes.Length } else { 0 })
+        if ($ak -ne $script:LastArtKey) { $script:LastArtKey = $ak; Show-ArtBytes $Shared.art }
+    }
     if ($null -eq $st -or [object]::ReferenceEquals($st, $script:LastState)) { return }
     $script:LastState = $st
     $label = $Names[[string]$Cfg.source]
@@ -1190,7 +1236,7 @@ $timer.Add_Tick({
 [xml]$stageXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="NerdyTeK Music" WindowStyle="None" ResizeMode="NoResize" Background="Black" Topmost="True" ShowInTaskbar="True">
+        Title="NerdyTeK Music" WindowStyle="None" ResizeMode="NoResize" Background="Black" Topmost="True" ShowInTaskbar="False">
   <Window.Resources>
     <Style x:Key="Big" TargetType="Button">
       <Setter Property="Width" Value="58"/>
@@ -1216,8 +1262,7 @@ $timer.Add_Tick({
     </Style>
   </Window.Resources>
   <Grid x:Name="Root" ClipToBounds="True" Background="Black">
-    <Grid x:Name="BgHost" Opacity="0.6" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False">
-      <Grid.Effect><BlurEffect Radius="80" RenderingBias="Performance"/></Grid.Effect>
+    <Grid x:Name="BgHost" Opacity="0.55" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False" RenderOptions.BitmapScalingMode="HighQuality">
       <Grid.RenderTransform>
         <TransformGroup>
           <ScaleTransform x:Name="BgZoom" ScaleX="1.25" ScaleY="1.25"/>
@@ -1236,7 +1281,8 @@ $timer.Add_Tick({
       </Rectangle.Fill>
     </Rectangle>
     <Canvas x:Name="DustCanvas" IsHitTestVisible="False"/>
-    <Canvas x:Name="BarsCanvas" VerticalAlignment="Bottom" Height="240" Margin="70,0,70,34" IsHitTestVisible="False" Opacity="0.9"/>
+    <Canvas x:Name="BarsCanvas" VerticalAlignment="Bottom" Height="240" Margin="70,0,70,40" IsHitTestVisible="False" Opacity="0.92" ClipToBounds="True"/>
+    <Canvas x:Name="WaveCanvas" VerticalAlignment="Bottom" Height="240" Margin="0,0,0,0" IsHitTestVisible="False" Opacity="0.9" ClipToBounds="True"/>
     <Rectangle VerticalAlignment="Bottom" Height="60" IsHitTestVisible="False">
       <Rectangle.Fill>
         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -1249,8 +1295,12 @@ $timer.Add_Tick({
     <StackPanel x:Name="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,70">
       <Grid x:Name="CoverWrap" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
         <Grid.RenderTransform><ScaleTransform x:Name="CoverIn" ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
+        <Border x:Name="GlowBox" Width="420" Height="420" CornerRadius="40" Background="#FF4D4D" Opacity="0.4" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" IsHitTestVisible="False">
+          <Border.Effect><BlurEffect Radius="90" RenderingBias="Performance"/></Border.Effect>
+          <Border.CacheMode><BitmapCache RenderAtScale="0.5"/></Border.CacheMode>
+          <Border.RenderTransform><ScaleTransform x:Name="GlowZoom" ScaleX="1.05" ScaleY="1.05"/></Border.RenderTransform>
+        </Border>
         <Border x:Name="CoverBox" Width="420" Height="420" CornerRadius="22" Background="#22FFFFFF" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center">
-          <Border.Effect><DropShadowEffect x:Name="CoverGlow" ShadowDepth="0" BlurRadius="60" Opacity="0.5" Color="#FF4D4D"/></Border.Effect>
           <Border.RenderTransform><ScaleTransform x:Name="CoverPulse" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
           <Image x:Name="NoArtLogo" Width="160" Height="160" Opacity="0.85"/>
         </Border>
@@ -1286,6 +1336,7 @@ $timer.Add_Tick({
     </StackPanel>
     <StackPanel x:Name="STopRight" Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,28,32,0">
       <TextBlock x:Name="SClock" FontFamily="Segoe UI Light" FontSize="34" Foreground="White" VerticalAlignment="Center" Margin="0,0,18,0"/>
+      <Button x:Name="SGear" Style="{StaticResource Big}" Content="&#xE713;" Width="46" Height="46" FontSize="16" ToolTip="Full screen looks: style, colours, how lively, how smooth..."/>
       <Button x:Name="SClose" Style="{StaticResource Big}" Content="&#xE73F;" Width="46" Height="46" FontSize="16" ToolTip="Leave full screen (Esc)"/>
     </StackPanel>
     <TextBlock x:Name="SHint" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,18" FontFamily="Segoe UI" FontSize="13" Foreground="#99FFFFFF"
@@ -1307,16 +1358,40 @@ $script:StageIdle = $false
 $script:StageBg = 'A'
 $script:StageFade = $null
 
-function Stage-Mode { switch ([string]$Cfg.fsViz) { 'ring' { 1 } 'calm' { 2 } default { 0 } } }
+function Stage-Mode { switch ([string]$Cfg.fsViz) { 'mirror' { 1 } 'wave' { 2 } 'ring' { 3 } 'calm' { 4 } default { 0 } } }
+function Stage-ColorMode { switch ([string]$Cfg.fsColor) { 'cover' { 1 } 'rainbow' { 2 } 'white' { 3 } default { 0 } } }
+$script:CoverColor = $null
+
+# every full screen setting, straight into the drawing (called when it opens and whenever a setting changes)
+function Apply-StageLook {
+    if (-not $script:StageWin) { return }
+    $v = $script:Viz
+    if ($v) {
+        $v.Style = [int](Stage-Mode)
+        $v.ColorMode = [int](Stage-ColorMode)
+        $v.BarCount = [int]$Cfg.fsCount
+        $v.Lively = [double]$Cfg.fsLively
+        $v.Smooth = [double]$Cfg.fsSmooth
+        $v.GlowAmount = [double]$Cfg.fsGlow
+        $v.Brightness = [double]$Cfg.fsBright
+        $v.Caps = [bool]$Cfg.fsCaps; $v.Dust = [bool]$Cfg.fsDust; $v.Beat = [bool]$Cfg.fsBeat; $v.Spin = [bool]$Cfg.fsSpin
+        $v.Refresh()
+    } else { $script:St.BgHost.Opacity = [double]$Cfg.fsBright }
+    $script:St.SClock.Visibility = $(if ($Cfg.fsClock) { 'Visible' } else { 'Collapsed' })
+    Paint-Stage
+    Start-Drift
+}
 
 function Paint-Stage {
     if (-not $script:StageWin) { return }
     $t = $Themes[[string]$Cfg.theme]; if (-not $t -or -not $t.bg) { $t = $Themes.horde }
     $hex = Accent-Of $t
     $c = [System.Windows.Media.ColorConverter]::ConvertFromString($hex)
-    $script:St.SProg.Background = Brush $hex
-    $script:St.CoverGlow.Color = $c
-    if ($script:Viz) { $script:Viz.SetAccent($c) }
+    $cc = $(if ($script:CoverColor) { $script:CoverColor } else { $c })
+    $lead = $(if ([string]$Cfg.fsColor -eq 'cover') { $cc } else { $c })
+    $script:St.SProg.Background = New-Object System.Windows.Media.SolidColorBrush $lead
+    if ($script:Viz) { $script:Viz.SetColors($c, $cc) }
+    else { $script:St.GlowBox.Background = New-Object System.Windows.Media.SolidColorBrush $lead }
 }
 
 # the blurred cover behind everything drifts and breathes, very slowly
@@ -1361,12 +1436,22 @@ function Stage-Art($art) {
         $St.CoverBox.Background = Brush '#22FFFFFF'
         $St.NoArtLogo.Visibility = 'Visible'
     }
+    # the cover's own colour (for "the colour of the cover"), and a soft blurred copy for the background, made
+    # once here so nothing has to blur every frame
+    $soft = $null
+    $script:CoverColor = $null
+    $pic = $(if ($img) { $img } else { $script:LogoImg })
+    if ($script:StageOk -and $pic) {
+        try { $soft = [NtStage.Viz]::Soften($pic) } catch { Log "full screen background: $_" }
+        try { if ($img) { $script:CoverColor = [NtStage.Viz]::Dominant($img) } } catch { }
+    }
+    Paint-Stage
     # the blurred background: the new picture fades in over the old one
     $op = [System.Windows.UIElement]::OpacityProperty
     $in = $(if ($script:StageBg -eq 'A') { $St.BgArtB } else { $St.BgArtA })
     $out = $(if ($script:StageBg -eq 'A') { $St.BgArtA } else { $St.BgArtB })
     $script:StageBg = $(if ($script:StageBg -eq 'A') { 'B' } else { 'A' })
-    $in.Source = $(if ($img) { $img } else { $script:LogoImg })
+    $in.Source = $(if ($soft) { $soft } else { $pic })
     if ($Cfg.animations) {
         $in.BeginAnimation($op, (Tween $in.Opacity 1 1400 (Ease-Out)))
         $out.BeginAnimation($op, (Tween $out.Opacity 0 1400 (Ease-Out)))
@@ -1383,8 +1468,8 @@ function Open-Stage {
         $sw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $stageXaml))
         $script:St = @{}
         Finish-StageFade
-        foreach ($n in 'Root', 'BgHost', 'BgArtA', 'BgArtB', 'BgZoom', 'BgShift', 'DustCanvas', 'BarsCanvas', 'RingCanvas', 'CoverWrap', 'CoverIn',
-                       'CoverBox', 'CoverGlow', 'CoverPulse', 'NoArtLogo', 'SongText', 'SongShift', 'SPlayZoom',
+        foreach ($n in 'Root', 'BgHost', 'BgArtA', 'BgArtB', 'BgZoom', 'BgShift', 'DustCanvas', 'BarsCanvas', 'WaveCanvas', 'RingCanvas', 'CoverWrap', 'CoverIn',
+                       'CoverBox', 'GlowBox', 'GlowZoom', 'CoverPulse', 'SGear', 'NoArtLogo', 'SongText', 'SongShift', 'SPlayZoom',
                        'STitle', 'SArtist', 'SProgRow', 'SProg', 'SPos', 'SLen', 'SControls', 'SPrev', 'SPlay', 'SNext', 'SHeader',
                        'SLogo', 'SSource', 'STopRight', 'SClock', 'SClose', 'SHint') {
             $script:St[$n] = $sw.FindName($n)
@@ -1403,6 +1488,8 @@ function Open-Stage {
         $sw.Width = $b.Width / $scale; $sw.Height = $b.Height / $scale
         $side = [Math]::Max(220, [Math]::Min(560, [Math]::Min($sw.Height * 0.42, $sw.Width * 0.32)))
         $St.CoverBox.Width = $side; $St.CoverBox.Height = $side
+        $St.GlowBox.Width = $side; $St.GlowBox.Height = $side
+        $St.WaveCanvas.Height = [Math]::Max(120, $sw.Height * 0.26)
         $St.STitle.FontSize = [Math]::Max(24, $side / 10.5)
         $St.SArtist.FontSize = [Math]::Max(15, $side / 19)
         $St.BarsCanvas.Height = [Math]::Max(120, $sw.Height * 0.24)
@@ -1412,6 +1499,7 @@ function Open-Stage {
         $St.SPlay.Add_Click({ Do-Action 'toggle'; Animate-Press $script:St.SPlayZoom })
         $St.SNext.Add_Click({ Do-Action 'next' })
         $St.SClose.Add_Click({ Close-Stage })
+        $St.SGear.Add_Click({ Show-Settings 'H8' })
         $sw.Add_KeyDown({
             param($sender, $e)
             switch ([string]$e.Key) {
@@ -1435,17 +1523,20 @@ function Open-Stage {
         if ($script:StageOk) {
             try {
                 [NtStage.Audio]::Start()
-                $script:Viz = New-Object NtStage.Viz $St.BarsCanvas, $St.RingCanvas, $St.DustCanvas, $St.CoverBox, $St.BgHost, $St.CoverGlow, $St.CoverPulse
-                $script:Viz.SetMode([int](Stage-Mode))
+                $script:Viz = New-Object NtStage.Viz $St.BarsCanvas, $St.RingCanvas, $St.DustCanvas, $St.WaveCanvas, $St.CoverBox, $St.BgHost, $St.GlowBox, $St.GlowZoom, $St.CoverPulse
                 $script:Viz.AttachProgress($St.SProg, [double]$St.SProgRow.Width)
                 $script:Viz.Start()
             } catch { Log "full screen visuals: $_"; $script:Viz = $null }
         }
-        if (-not $script:Viz) { $St.BarsCanvas.Visibility = 'Collapsed'; $St.RingCanvas.Visibility = 'Collapsed'; $St.DustCanvas.Visibility = 'Collapsed' }
+        if (-not $script:Viz) {
+            # no visuals: still the big cover, with a real blur on the background instead of the pre-made one
+            $St.BarsCanvas.Visibility = 'Collapsed'; $St.RingCanvas.Visibility = 'Collapsed'; $St.DustCanvas.Visibility = 'Collapsed'; $St.WaveCanvas.Visibility = 'Collapsed'
+            $b2 = New-Object System.Windows.Media.Effects.BlurEffect; $b2.Radius = 80; $St.BgHost.Effect = $b2
+        }
         $script:StageSong = $null
         $script:StageIdle = $false
-        Paint-Stage
-        Start-Drift
+        $script:StageWin = $sw
+        Apply-StageLook
         Sync-Visible $script:Playing
         # it fades in, and the cover grows into place
         if ($Cfg.animations) {
@@ -1520,7 +1611,7 @@ function Sync-Stage {
     $St.SArtist.Text = $(if ($Cfg.showArtist) { $el.Artist.Text } else { '' })
     $St.SSource.Text = $el.Source.Text
     $St.SPlay.Content = $el.Play.Content
-    $St.SClock.Text = [DateTime]::Now.ToString('h:mm')
+    if ($Cfg.fsClock) { $St.SClock.Text = [DateTime]::Now.ToString('h:mm') }
     $art = $Shared.art
     $key = $(if ($art -and $art.bytes) { [string]$art.key } else { '' })
     if ($key -ne $script:StageArtKey) { $script:StageArtKey = $key; Stage-Art $art }
@@ -1545,7 +1636,8 @@ function Sync-Stage {
         foreach ($n in 'SControls', 'SHeader', 'STopRight', 'SHint') {
             $St[$n].BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween $St[$n].Opacity $want $ms (Ease-Out)))
         }
-        $script:StageWin.Cursor = $(if ($idle) { [System.Windows.Input.Cursors]::None } else { $null })
+        # (not while the settings are open over it: the pointer is needed there)
+        $script:StageWin.Cursor = $(if ($idle -and -not $script:SetWin) { [System.Windows.Input.Cursors]::None } else { $null })
     }
     if ($script:Viz) { $script:Viz.Playing = [bool]$script:Playing }
     if ($script:StageLogged -eq $true -and $script:StageOk -and ([Environment]::TickCount - $script:StageOpened) -gt 12000) {
@@ -1712,11 +1804,29 @@ function Set-Autostart([bool]$on) {
 
       <TextBlock x:Name="H8" Text="FULL SCREEN" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
       <TextBlock TextWrapping="Wrap" Foreground="#B8ADA3" FontSize="12"
-                 Text="The cover, big, with visuals that move with your music. Esc, a double-click or Ctrl+Alt+F leaves it. Also: double-click the cover on the bar, or right-click the bar."/>
+                 Text="The cover, big, with visuals that move with your music. Open it with the full screen button on the bar, Ctrl+Alt+F, a double-click on the cover, or the TeK button on the taskbar. Esc, a double-click or Ctrl+Alt+F leaves it. Changes here show straight away."/>
       <Button x:Name="StageGo" Content="Go full screen now" HorizontalAlignment="Left" Margin="0,6,0,6"/>
-      <TextBlock Text="Visuals" Foreground="#B8ADA3" FontSize="12"/>
+      <TextBlock Text="Look" Foreground="#B8ADA3" FontSize="12"/>
       <ComboBox x:Name="StageViz"/>
+      <TextBlock Text="Colours" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="StageColor"/>
+      <TextBlock x:Name="LivelyLabel" Text="How lively" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="StageLively" Minimum="0.4" Maximum="2" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <TextBlock x:Name="SmoothLabel" Text="Snappy or silky" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="StageSmooth" Minimum="0" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <TextBlock x:Name="CountLabel" Text="How many bars" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="StageCount" Minimum="24" Maximum="128" TickFrequency="8" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <TextBlock x:Name="GlowLabel" Text="Glow round the cover" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="StageGlow" Minimum="0" Maximum="1.5" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <TextBlock x:Name="BrightLabel" Text="Background brightness" Foreground="#B8ADA3" FontSize="12"/>
+      <Slider x:Name="StageBright" Minimum="0.15" Maximum="0.9" TickFrequency="0.05" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
+      <CheckBox x:Name="StageCaps" Content="Little caps that float on top of the bars"/>
+      <CheckBox x:Name="StageDust" Content="Soft specks of light floating up"/>
+      <CheckBox x:Name="StageBeat" Content="The cover beats with the bass"/>
+      <CheckBox x:Name="StageSpin" Content="Turn the ring slowly"/>
       <CheckBox x:Name="StageDrift" Content="Let the blurred cover behind it drift slowly"/>
+      <CheckBox x:Name="StageClock" Content="Show the clock"/>
+      <Button x:Name="StageReset" Content="Full screen looks back to default" HorizontalAlignment="Left" Margin="0,4,0,0"/>
 
       <TextBlock x:Name="H2" Text="WHEN IT SHOWS" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
       <CheckBox x:Name="PopOnChange" Content="Pop up for 5 seconds when the song changes (even when hidden)"/>
@@ -1763,7 +1873,8 @@ $script:S = @{}
 $script:SrcKeys = @('auto', 'spotify', 'apple', 'vlc')
 $script:Bind = @{ ShowCover = 'showCover'; ShowProgress = 'showProgress'; ShowShuffle = 'showShuffle'; PopOnChange = 'popOnChange'
                   HideWhenIdle = 'hideWhenIdle'; Locked = 'locked'; Border = 'border'; ShowArtist = 'showArtist'
-                  ScrollTitle = 'scrollTitle'; Animations = 'animations'; LookupCovers = 'lookupCovers'; StageDrift = 'fsDrift' }
+                  ScrollTitle = 'scrollTitle'; Animations = 'animations'; LookupCovers = 'lookupCovers'; StageDrift = 'fsDrift'
+                  StageCaps = 'fsCaps'; StageDust = 'fsDust'; StageBeat = 'fsBeat'; StageSpin = 'fsSpin'; StageClock = 'fsClock' }
 function Bg-Text { 'How solid the background is: {0:P0}' -f [double]$Cfg.bgAlpha }
 function File-Text { if ($Cfg.dancerFile) { [IO.Path]::GetFileName([string]$Cfg.dancerFile) } else { 'nothing chosen yet' } }
 
@@ -1839,7 +1950,17 @@ function Pick-DancerFile {
 
 # Every handler below reads the window's parts from $script:S. (A handler runs long after this function has
 # returned, so it can never rely on this function's own variables.)
-function Show-Settings {
+function Stage-Labels {
+    $S = $script:S
+    if (-not $S.LivelyLabel) { return }
+    $S.LivelyLabel.Text = 'How lively: {0:0.0}x' -f [double]$Cfg.fsLively
+    $S.SmoothLabel.Text = 'Snappy or silky: ' + $(if ([double]$Cfg.fsSmooth -lt 0.3) { 'snappy' } elseif ([double]$Cfg.fsSmooth -lt 0.7) { 'in between' } else { 'silky' })
+    $S.CountLabel.Text = 'How many bars: {0}' -f [int]$Cfg.fsCount
+    $S.GlowLabel.Text = 'Glow round the cover: ' + $(if ([double]$Cfg.fsGlow -le 0) { 'off' } else { '{0:P0}' -f ([double]$Cfg.fsGlow / 1.0) })
+    $S.BrightLabel.Text = 'Background brightness: {0:P0}' -f [double]$Cfg.fsBright
+}
+
+function Show-Settings([string]$section = '') {
     if ($script:SetWin) { $script:SetWin.Activate(); return }
     try {
         $sw = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $setXaml))
@@ -1848,7 +1969,9 @@ function Show-Settings {
                        'Frame', 'Head', 'Ver', 'X', 'Theme', 'Size', 'Dancer', 'Opacity', 'OpacityLabel', 'ShowCover', 'ShowProgress', 'ShowShuffle',
                        'PopOnChange', 'HideWhenIdle', 'Locked', 'PosTL', 'PosT', 'PosTR', 'PosBL', 'PosB', 'PosBR', 'Source', 'Hotkeys',
                        'Autostart', 'VlcPass', 'VlcPort', 'VlcSetup', 'HotInfo', 'OpenLog', 'OpenFolder', 'Reset', 'Quit', 'H1', 'H2', 'H3', 'H4', 'H5',
-                       'H7', 'BorderFx', 'ScrollTitle', 'Animations', 'LookupCovers', 'Scroll', 'H8', 'StageGo', 'StageViz', 'StageDrift') {
+                       'H7', 'BorderFx', 'ScrollTitle', 'Animations', 'LookupCovers', 'Scroll', 'H8', 'StageGo', 'StageViz', 'StageDrift',
+                       'StageColor', 'StageLively', 'StageSmooth', 'StageCount', 'StageGlow', 'StageBright', 'LivelyLabel', 'SmoothLabel',
+                       'CountLabel', 'GlowLabel', 'BrightLabel', 'StageCaps', 'StageDust', 'StageBeat', 'StageSpin', 'StageClock', 'StageReset') {
             $script:S[$n] = $sw.FindName($n)
         }
         $S = $script:S
@@ -1859,6 +1982,11 @@ function Show-Settings {
         $S.BorderFx.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($BorderFxs.Keys), [string]$Cfg.borderFx))
         foreach ($k in $StageVizes.Keys) { $null = $S.StageViz.Items.Add($StageVizes[$k]) }
         $S.StageViz.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($StageVizes.Keys), [string]$Cfg.fsViz))
+        foreach ($k in $StageColors.Keys) { $null = $S.StageColor.Items.Add($StageColors[$k]) }
+        $S.StageColor.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($StageColors.Keys), [string]$Cfg.fsColor))
+        $S.StageLively.Value = [double]$Cfg.fsLively; $S.StageSmooth.Value = [double]$Cfg.fsSmooth; $S.StageCount.Value = [double]$Cfg.fsCount
+        $S.StageGlow.Value = [double]$Cfg.fsGlow; $S.StageBright.Value = [double]$Cfg.fsBright
+        Stage-Labels
         if ($script:LogoImg) { $S.Badge.Source = $script:LogoImg; $sw.Icon = $script:LogoImg }
         $S.FileName.Text = File-Text
         $S.Hex.Text = [string]$Cfg.accent
@@ -1925,7 +2053,7 @@ function Show-Settings {
                 param($sender, $e)
                 $Cfg.($sender.Tag) = [bool]$sender.IsChecked
                 Save-Cfg; Apply-Layout; Sync-Visible $script:Playing
-                if ($script:StageWin) { Start-Drift }
+                if ($script:StageWin) { Apply-StageLook }
             })
         }
         $S.Source.Add_SelectionChanged({ $Cfg.source = $script:SrcKeys[$script:S.Source.SelectedIndex]; Save-Cfg; $Shared.source = [string]$Cfg.source })
@@ -1934,8 +2062,19 @@ function Show-Settings {
         $S.VlcPass.Add_PasswordChanged({ $Cfg.vlcPassword = $script:S.VlcPass.Password; Save-Cfg; $Shared.vlcPassword = [string]$Cfg.vlcPassword })
         $S.VlcPort.Add_TextChanged({ $p = 0; if ([int]::TryParse($script:S.VlcPort.Text, [ref]$p) -and $p -gt 0) { $Cfg.vlcPort = $p; Save-Cfg; $Shared.vlcPort = $p } })
         $S.VlcSetup.Add_Click({ Setup-Vlc })
-        $S.StageViz.Add_SelectionChanged({ $Cfg.fsViz = @($StageVizes.Keys)[$script:S.StageViz.SelectedIndex]; Save-Cfg; if ($script:Viz) { $script:Viz.SetMode((Stage-Mode)) } })
-        $S.StageGo.Add_Click({ $script:SetWin.Close(); Open-Stage })
+        $S.StageViz.Add_SelectionChanged({ $Cfg.fsViz = @($StageVizes.Keys)[$script:S.StageViz.SelectedIndex]; Save-Cfg; Apply-StageLook })
+        $S.StageColor.Add_SelectionChanged({ $Cfg.fsColor = @($StageColors.Keys)[$script:S.StageColor.SelectedIndex]; Save-Cfg; Apply-StageLook })
+        $S.StageLively.Add_ValueChanged({ $Cfg.fsLively = [Math]::Round($script:S.StageLively.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageSmooth.Add_ValueChanged({ $Cfg.fsSmooth = [Math]::Round($script:S.StageSmooth.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageCount.Add_ValueChanged({ $Cfg.fsCount = [int]$script:S.StageCount.Value; Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageGlow.Add_ValueChanged({ $Cfg.fsGlow = [Math]::Round($script:S.StageGlow.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageBright.Add_ValueChanged({ $Cfg.fsBright = [Math]::Round($script:S.StageBright.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageReset.Add_Click({
+            foreach ($k in @($Defaults.Keys | Where-Object { $_ -like 'fs*' })) { $Cfg.$k = $Defaults[$k] }
+            Save-Cfg; Apply-StageLook
+            $script:SetWin.Close(); Show-Settings 'H8'
+        })
+        $S.StageGo.Add_Click({ if ($script:StageWin) { $script:StageWin.Activate() } else { $script:SetWin.Close(); Open-Stage } })
         $S.HotInfo.Text = $(if ($script:HotTaken.Count -gt 0) { 'Another program already uses: ' + ($script:HotTaken -join ', ') + '. The others work.' } else { 'All hotkeys work.' })
         $S.PosTL.Add_Click({ Place-At 'tl' }); $S.PosT.Add_Click({ Place-At 't' }); $S.PosTR.Add_Click({ Place-At 'tr' })
         $S.PosBL.Add_Click({ Place-At 'bl' }); $S.PosB.Add_Click({ Place-At 'b' }); $S.PosBR.Add_Click({ Place-At 'br' })
@@ -1953,6 +2092,11 @@ function Show-Settings {
         $sw.Add_Closed({ $script:SetWin = $null; $script:S = @{} })
         $sw.Show()
         $sw.Activate()
+        if ($section -and $S[$section]) {
+            $target = $S[$section]
+            $go = { try { $target.BringIntoView() } catch { } }.GetNewClosure()
+            $sw.Dispatcher.BeginInvoke([Action]$go, [System.Windows.Threading.DispatcherPriority]::Loaded) | Out-Null
+        }
     } catch { Log "settings window: $_"; $script:SetWin = $null }
 }
 
@@ -1964,6 +2108,7 @@ $Win.Add_Closed({
     if ($script:SetWin) { $script:SetWin.Close() }
     if ($script:StageWin) { $w2 = $script:StageWin; $script:StageWin = $null; Stage-Cleanup; try { $w2.Close() } catch { } }
     Finish-StageFade
+    if ($script:TaskWin) { try { $script:TaskWin.Close() } catch { } }
     $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
     Log 'closed'
 })

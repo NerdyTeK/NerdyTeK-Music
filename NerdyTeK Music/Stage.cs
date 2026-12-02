@@ -4,9 +4,11 @@
 //          It listens to whichever speakers/headphones the music is actually coming out of, and moves to
 //          another one by itself when the sound moves there. If a player hides its sound from capture, the
 //          bars follow the volume meter instead; if even that fails, a calm motion.
-//   Viz    draws everything that moves every frame on its own (bars and their caps, the ring, the floating
-//          dust, the glow, the cover's beat, the background's breathing, the progress line), so the
-//          PowerShell side does no work per frame and the motion stays smooth.
+//   Viz    draws everything that moves every frame on its own (bars and their caps, the wave, the ring, the
+//          floating light, the glow, the cover's beat, the background's breathing, the progress line), so the
+//          PowerShell side does no work per frame and the motion stays smooth. Every look is a setting.
+//          Nothing is blurred per frame: the background is a small pre-blurred copy of the cover, and the
+//          glow is a soft shape that only changes size and strength.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -16,6 +18,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace NtStage {
@@ -264,14 +267,15 @@ namespace NtStage {
 
         // fills outp with 0..1 per band, low notes first. false when there is no real sound to read (then
         // the drawing follows the volume meter instead).
-        public static bool Bands(float[] outp) {
+        public static bool Bands(float[] outp) { return Bands(outp, outp.Length); }
+        public static bool Bands(float[] outp, int bandsN) {
             if (Mode != "loopback") return false;
             if (heard < 0.0005f && peak > 0.01f) return false;     // the player hides its sound from capture
             lock (gate) {
                 for (int i = 0; i < N; i++) { re[i] = ring[(head + i) % N] * hann[i]; im[i] = 0f; }
             }
             Fft(re, im);
-            int bandsN = outp.Length;
+            bandsN = Math.Max(1, Math.Min(bandsN, outp.Length));
             double lo = 35.0, hi = Math.Min(16000.0, rate / 2.0 - 100);
             for (int b = 0; b < bandsN; b++) {
                 double f0 = lo * Math.Pow(hi / lo, (double)b / bandsN);
@@ -320,89 +324,127 @@ namespace NtStage {
     }
 
     public class Viz {
-        public const int NB = 64;      // bars along the bottom
-        public const int NR = 120;     // spokes round the cover
-        public const int ND = 46;      // specks of floating dust
-        readonly Canvas bars, ringC, dustC;
-        readonly FrameworkElement cover, bg;
-        readonly DropShadowEffect glow;
-        readonly ScaleTransform pulse;
-        readonly Rectangle[] rects = new Rectangle[NB];
-        readonly Rectangle[] caps = new Rectangle[NB];
-        readonly Line[] spokes = new Line[NR];
+        public const int MAXB = 128;   // most bars
+        public const int ND = 60;      // specks of floating light
+        readonly Canvas bars, ringC, dustC, waveC;
+        readonly FrameworkElement cover, bg, glowBox;
+        readonly ScaleTransform glowZoom, pulse;
+        readonly Rectangle[] rects = new Rectangle[MAXB];
+        readonly Rectangle[] caps = new Rectangle[MAXB];
+        readonly Line[] spokes = new Line[MAXB * 2];
         readonly Ellipse[] dust = new Ellipse[ND];
+        readonly System.Windows.Shapes.Path wave, waveLine;
         readonly double[] dx = new double[ND], dy = new double[ND], dv = new double[ND], ds = new double[ND], dph = new double[ND];
-        readonly float[] raw = new float[NB];
-        readonly float[] sm = new float[NB];
-        readonly float[] capY = new float[NB];
-        readonly float[] seed = new float[NB];
+        readonly float[] raw = new float[MAXB];
+        readonly float[] sm = new float[MAXB];
+        readonly float[] tmp = new float[MAXB];
+        readonly float[] capY = new float[MAXB];
+        readonly float[] seed = new float[MAXB];
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Random rnd = new Random(11);
-        double lastW = -1, lastH = -1, lastT = 0;
+        double lastW = -1, lastH = -1, lastT = 0, turn = 0;
+        int laidOut = -1, laidStyle = -1;
         bool on = false;
-        int mode = 0;
         float beat = 0f, avgLowSlow = 0f, wake = 0f;
+        Color accent = Colors.OrangeRed, coverCol = Colors.OrangeRed;
+
+        // --- the settings (gear > Full screen), changed live ---
+        public int Style = 0;          // 0 bars, 1 mirrored bars, 2 wave, 3 ring, 4 calm
+        public int BarCount = 64;         // how many bars
+        public int ColorMode = 0;      // 0 theme colour, 1 the cover's colour, 2 rainbow, 3 colour to white
+        public double Lively = 1.0;    // how big the motion is, 0.4 .. 2
+        public double Smooth = 0.6;    // 0 snappy .. 1 silky
+        public double GlowAmount = 1.0;
+        public double Brightness = 0.55;
+        public bool Caps = true, Dust = true, Beat = true, Spin = false;
         public bool Playing = true;
         public float Level = 0f;
-        public float Intensity = 1f;       // the "how lively" setting: 0.5 calm .. 1.5 wild
 
-        // the progress line, drawn every frame from the last known position so it glides
         FrameworkElement prog; double progMax = 0, progPos = 0, progLen = 0, progAt = 0; bool progRun = false;
 
-        public Viz(Canvas bars, Canvas ring, Canvas dustCanvas, FrameworkElement cover, FrameworkElement background,
-                   DropShadowEffect glow, ScaleTransform pulse) {
-            this.bars = bars; this.ringC = ring; this.dustC = dustCanvas; this.cover = cover; this.bg = background;
-            this.glow = glow; this.pulse = pulse;
-            for (int i = 0; i < NB; i++) {
+        public Viz(Canvas bars, Canvas ring, Canvas dustCanvas, Canvas waveCanvas, FrameworkElement cover, FrameworkElement background,
+                   FrameworkElement glowBox, ScaleTransform glowZoom, ScaleTransform pulse) {
+            this.bars = bars; this.ringC = ring; this.dustC = dustCanvas; this.waveC = waveCanvas; this.cover = cover; this.bg = background;
+            this.glowBox = glowBox; this.glowZoom = glowZoom; this.pulse = pulse;
+            for (int i = 0; i < MAXB; i++) {
                 seed[i] = (float)rnd.NextDouble() * 6.28f;
-                var rc = new Rectangle(); rc.RadiusX = 3; rc.RadiusY = 3; rc.IsHitTestVisible = false;
+                var rc = new Rectangle(); rc.IsHitTestVisible = false; rc.Visibility = Visibility.Collapsed;
                 rects[i] = rc; bars.Children.Add(rc);
-                var cp = new Rectangle(); cp.Height = 3; cp.RadiusX = 1.5; cp.RadiusY = 1.5; cp.IsHitTestVisible = false;
+                var cp = new Rectangle(); cp.Height = 3; cp.RadiusX = 1.5; cp.RadiusY = 1.5; cp.IsHitTestVisible = false; cp.Visibility = Visibility.Collapsed;
                 caps[i] = cp; bars.Children.Add(cp);
             }
-            for (int i = 0; i < NR; i++) {
-                var ln = new Line(); ln.StrokeThickness = 3.5; ln.StrokeStartLineCap = PenLineCap.Round; ln.StrokeEndLineCap = PenLineCap.Round;
-                ln.IsHitTestVisible = false;
+            for (int i = 0; i < MAXB * 2; i++) {
+                var ln = new Line(); ln.StrokeThickness = 3; ln.StrokeStartLineCap = PenLineCap.Round; ln.StrokeEndLineCap = PenLineCap.Round;
+                ln.IsHitTestVisible = false; ln.Visibility = Visibility.Collapsed;
                 spokes[i] = ln; ringC.Children.Add(ln);
             }
+            wave = new System.Windows.Shapes.Path(); wave.IsHitTestVisible = false; waveC.Children.Add(wave);
+            waveLine = new System.Windows.Shapes.Path(); waveLine.IsHitTestVisible = false; waveLine.StrokeThickness = 3;
+            waveLine.StrokeLineJoin = PenLineJoin.Round; waveC.Children.Add(waveLine);
             for (int i = 0; i < ND; i++) {
                 var e = new Ellipse(); e.IsHitTestVisible = false;
                 dust[i] = e; dustC.Children.Add(e);
                 dx[i] = -1;
             }
-            SetAccent(Colors.OrangeRed);
-            SetMode(0);
+            Paint();
         }
 
-        // 0 = bars, 1 = ring round the cover, 2 = calm (only the glow, the dust and the cover's beat move)
-        public void SetMode(int m) {
-            mode = m;
-            bars.Visibility = m == 0 ? Visibility.Visible : Visibility.Collapsed;
-            ringC.Visibility = m == 1 ? Visibility.Visible : Visibility.Collapsed;
+        public void SetColors(Color theme, Color fromCover) { accent = theme; coverCol = fromCover; Paint(); }
+        public void Refresh() { laidOut = -1; Paint(); }
+
+        Color Base() { return ColorMode == 1 ? coverCol : accent; }
+        static byte Lift(byte v) { return (byte)Math.Min(255, v + (255 - v) / 2); }
+        static Color Mix(Color a, Color b, double t) {
+            return Color.FromRgb((byte)(a.R + (b.R - a.R) * t), (byte)(a.G + (b.G - a.G) * t), (byte)(a.B + (b.B - a.B) * t));
+        }
+        static Color Hue(double h) {
+            h = (h % 1 + 1) % 1 * 6; int i = (int)h; double f = h - i;
+            double q = 1 - f; double r = 0, g = 0, b = 0;
+            switch (i) { case 0: r = 1; g = f; break; case 1: r = q; g = 1; break; case 2: g = 1; b = f; break;
+                         case 3: g = q; b = 1; break; case 4: r = f; b = 1; break; default: r = 1; b = q; break; }
+            return Color.FromRgb((byte)(80 + 175 * r), (byte)(80 + 175 * g), (byte)(80 + 175 * b));
+        }
+        // the colour of bar i of n
+        Color ColorAt(int i, int n) {
+            double t = n <= 1 ? 0 : (double)i / (n - 1);
+            if (ColorMode == 2) return Hue(t * 0.85);
+            if (ColorMode == 3) return Mix(accent, Colors.White, t * 0.85);
+            return Base();
         }
 
-        public void SetAccent(Color c) {
-            var g = new LinearGradientBrush();
-            g.StartPoint = new Point(0, 0); g.EndPoint = new Point(0, 1);
-            g.GradientStops.Add(new GradientStop(c, 0));
-            g.GradientStops.Add(new GradientStop(Color.FromArgb(40, c.R, c.G, c.B), 1));
-            g.Freeze();
-            foreach (var r in rects) r.Fill = g;
-            var cb = new SolidColorBrush(Color.FromArgb(235, Lift(c.R), Lift(c.G), Lift(c.B))); cb.Freeze();
-            foreach (var r in caps) r.Fill = cb;
-            var s = new SolidColorBrush(Color.FromArgb(225, c.R, c.G, c.B)); s.Freeze();
-            foreach (var l in spokes) l.Stroke = s;
+        void Paint() {
+            int n = Math.Max(8, Math.Min(MAXB, BarCount));
+            for (int i = 0; i < MAXB; i++) {
+                int idx = Style == 1 ? Math.Abs(i - n / 2) * 2 : i;     // mirrored: the middle is the low notes
+                Color c = ColorAt(Math.Min(idx, n - 1), n);
+                var g = new LinearGradientBrush(); g.StartPoint = new Point(0, 0); g.EndPoint = new Point(0, 1);
+                g.GradientStops.Add(new GradientStop(c, 0));
+                g.GradientStops.Add(new GradientStop(Color.FromArgb(50, c.R, c.G, c.B), 1));
+                g.Freeze(); rects[i].Fill = g;
+                var cb = new SolidColorBrush(Color.FromArgb(240, Lift(c.R), Lift(c.G), Lift(c.B))); cb.Freeze(); caps[i].Fill = cb;
+            }
+            for (int i = 0; i < MAXB * 2; i++) {
+                Color c = ColorAt(i < MAXB ? i : MAXB * 2 - 1 - i, MAXB);
+                if (ColorMode == 2) c = Hue((double)i / (MAXB * 2));
+                var s = new SolidColorBrush(c); s.Freeze(); spokes[i].Stroke = s;
+            }
+            Color b0 = Base();
+            var wf = new LinearGradientBrush(); wf.StartPoint = new Point(0, 0); wf.EndPoint = new Point(ColorMode >= 2 ? 1 : 0, 1);
+            if (ColorMode == 2) { for (int k = 0; k <= 6; k++) { var h = Hue(k / 7.0); wf.GradientStops.Add(new GradientStop(Color.FromArgb(150, h.R, h.G, h.B), k / 6.0)); } }
+            else if (ColorMode == 3) { wf.GradientStops.Add(new GradientStop(Color.FromArgb(150, b0.R, b0.G, b0.B), 0)); wf.GradientStops.Add(new GradientStop(Color.FromArgb(90, 255, 255, 255), 1)); }
+            else { wf.GradientStops.Add(new GradientStop(Color.FromArgb(150, b0.R, b0.G, b0.B), 0)); wf.GradientStops.Add(new GradientStop(Color.FromArgb(10, b0.R, b0.G, b0.B), 1)); }
+            wf.Freeze(); wave.Fill = wf;
+            var wl = new SolidColorBrush(Color.FromArgb(255, Lift(b0.R), Lift(b0.G), Lift(b0.B))); wl.Freeze(); waveLine.Stroke = wl;
             var d = new RadialGradientBrush();
-            d.GradientStops.Add(new GradientStop(Color.FromArgb(255, Lift(c.R), Lift(c.G), Lift(c.B)), 0));
-            d.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 1));
+            d.GradientStops.Add(new GradientStop(Color.FromArgb(255, Lift(b0.R), Lift(b0.G), Lift(b0.B)), 0));
+            d.GradientStops.Add(new GradientStop(Color.FromArgb(0, b0.R, b0.G, b0.B), 1));
             d.Freeze();
             foreach (var e in dust) e.Fill = d;
-            if (glow != null) glow.Color = c;
+            var gb = glowBox as Border;
+            if (gb != null) { var gs = new SolidColorBrush(b0); gs.Freeze(); gb.Background = gs; }
         }
-        static byte Lift(byte v) { return (byte)Math.Min(255, v + (255 - v) / 2); }
 
         public void AttachProgress(FrameworkElement bar, double maxWidth) { prog = bar; progMax = maxWidth; }
-        // where the song is now; the line runs on by itself between calls while it plays
         public void SetProgress(double pos, double len, bool running) {
             progPos = pos; progLen = len; progRun = running; progAt = clock.Elapsed.TotalSeconds;
         }
@@ -410,98 +452,158 @@ namespace NtStage {
         public void Start() { if (on) return; on = true; CompositionTarget.Rendering += Tick; }
         public void Stop() { if (!on) return; on = false; CompositionTarget.Rendering -= Tick; }
 
-        void Tick(object sender, EventArgs e) {
-            try { Frame(); } catch { }
-        }
+        void Tick(object sender, EventArgs e) { try { Frame(); } catch { } }
 
         void Frame() {
             double t = clock.Elapsed.TotalSeconds;
             double dt = Math.Max(0.001, Math.Min(0.1, t - lastT)); lastT = t;
-            double k60 = dt * 60;                          // the same feel at 60 or 144 frames a second
-            bool real = Audio.Bands(raw);
+            int n = Math.Max(8, Math.Min(MAXB, BarCount));
+            if (Style == 2) n = Math.Min(n, 64);
+            bool real = Audio.Bands(raw, n);
             if (!real) {
                 // no sound to read: move with the volume meter, or a slow calm wave while music plays
-                float lvl = Audio.Peak > 0.001f ? Math.Min(1f, Audio.Peak * 1.6f) : (Playing ? 0.3f : 0f);
-                for (int i = 0; i < NB; i++) {
-                    double w = 0.5 + 0.5 * Math.Sin(t * (1.6 + (i % 9) * 0.23) + seed[i]);
-                    double w2 = 0.5 + 0.5 * Math.Sin(t * 0.7 + i * 0.35);
-                    double tilt = 1.0 - 0.45 * i / NB;
-                    raw[i] = (float)(lvl * tilt * (0.25 + 0.5 * w + 0.25 * w2));
+                float lvl = Audio.Peak > 0.001f ? Math.Min(1f, Audio.Peak * 1.4f) : (Playing ? 0.28f : 0f);
+                for (int i = 0; i < n; i++) {
+                    double w = 0.5 + 0.5 * Math.Sin(t * (1.4 + (i % 9) * 0.19) + seed[i]);
+                    double w2 = 0.5 + 0.5 * Math.Sin(t * 0.6 + i * 0.3);
+                    double tilt = 1.0 - 0.45 * i / n;
+                    raw[i] = (float)(lvl * tilt * (0.3 + 0.45 * w + 0.25 * w2));
                 }
             }
-            // waking up: everything grows in over the first second instead of jumping
-            wake = Math.Min(1f, wake + (float)(dt * 1.2));
-            float gain = Intensity * wake * (Playing ? 1f : 0.25f);
-            float total = 0;
-            for (int i = 0; i < NB; i++) {
-                float v = Math.Min(1f, raw[i] * gain), s = sm[i];
-                float up = (float)(1 - Math.Pow(1 - 0.55, k60)), down = (float)(1 - Math.Pow(1 - 0.10, k60));
-                s += (v - s) * (v > s ? up : down);              // jump up quickly, fall gently
-                sm[i] = s; total += s;
-                // the little caps ride on top and fall back slowly
-                if (s > capY[i]) capY[i] = s; else capY[i] = Math.Max(s, capY[i] - (float)(dt * 0.35));
+            wake = Math.Min(1f, wake + (float)(dt * 1.0));
+            float gain = (float)Lively * wake * (Playing ? 1f : 0.2f);
+            // smoothing over time: rise fast, fall gently; "silky" falls slower and blends neighbours
+            double attack = 0.65 - 0.35 * Smooth, release = 0.22 - 0.18 * Smooth;
+            float up = (float)(1 - Math.Pow(1 - attack, dt * 60)), down = (float)(1 - Math.Pow(1 - release, dt * 60));
+            for (int i = 0; i < n; i++) tmp[i] = Math.Min(1f, raw[i] * gain);
+            int passes = Smooth > 0.66 ? 2 : (Smooth > 0.25 ? 1 : 0);
+            for (int p = 0; p < passes; p++) {
+                float prev = tmp[0];
+                for (int i = 0; i < n; i++) {
+                    float cur = tmp[i], next = i + 1 < n ? tmp[i + 1] : cur;
+                    tmp[i] = 0.25f * prev + 0.5f * cur + 0.25f * next; prev = cur;
+                }
             }
-            float avgLow = 0; for (int i = 0; i < 8; i++) avgLow += sm[i]; avgLow /= 8;
+            float total = 0;
+            for (int i = 0; i < n; i++) {
+                float v = tmp[i], s = sm[i];
+                s += (v - s) * (v > s ? up : down);
+                sm[i] = s; total += s;
+                if (s > capY[i]) capY[i] = s; else capY[i] = Math.Max(s, capY[i] - (float)(dt * (0.25 + 0.3 * (1 - Smooth))));
+            }
+            int lowN = Math.Max(2, n / 8);
+            float avgLow = 0; for (int i = 0; i < lowN; i++) avgLow += sm[i]; avgLow /= lowN;
             avgLowSlow += (avgLow - avgLowSlow) * (float)Math.Min(1, dt * 2.5);
-            float kick = Math.Max(0, avgLow - avgLowSlow - 0.04f) * 3f;   // a sudden rise in the bass = a beat
-            beat = Math.Max(beat - (float)(dt * 3.0), Math.Min(1f, kick));
-            Level += ((total / NB) * 0.5f + avgLow * 0.5f - Level) * (float)Math.Min(1, dt * 8);
+            float kick = Math.Max(0, avgLow - avgLowSlow - 0.04f) * 3f;
+            beat = Math.Max(beat - (float)(dt * 2.6), Math.Min(1f, kick));
+            float lv = (total / n) * 0.5f + avgLow * 0.5f;
+            Level += (lv - Level) * (float)Math.Min(1, dt * 6);
 
-            if (glow != null) { glow.BlurRadius = 45 + 110 * Level + 40 * beat; glow.Opacity = 0.3 + 0.55 * Level + 0.15 * beat; }
-            if (pulse != null) { double z = 1 + 0.025 * avgLow + 0.03 * beat; pulse.ScaleX = z; pulse.ScaleY = z; }
-            if (bg != null) bg.Opacity = 0.5 + 0.18 * Level + 0.1 * beat;
+            // the glow behind the cover (a soft coloured shape that only changes size and strength: cheap)
+            if (glowBox != null) glowBox.Opacity = Math.Min(1, GlowAmount * (0.25 + 0.55 * Level + 0.2 * beat));
+            if (glowZoom != null) { double gz = 1.04 + 0.10 * Level * GlowAmount + 0.05 * beat; glowZoom.ScaleX = gz; glowZoom.ScaleY = gz; }
+            if (pulse != null) { double z = Beat ? 1 + 0.02 * avgLow + 0.025 * beat : 1; pulse.ScaleX = z; pulse.ScaleY = z; }
+            if (bg != null) bg.Opacity = Math.Min(1, Brightness + 0.12 * Level + 0.06 * beat);
 
-            if (mode == 0) DrawBars();
-            else if (mode == 1) DrawRing(t);
-            DrawDust(t, dt);
+            if (Style != laidStyle) { laidStyle = Style; laidOut = -1; Paint(); }
+            bars.Visibility = (Style == 0 || Style == 1) ? Visibility.Visible : Visibility.Collapsed;
+            waveC.Visibility = Style == 2 ? Visibility.Visible : Visibility.Collapsed;
+            ringC.Visibility = Style == 3 ? Visibility.Visible : Visibility.Collapsed;
+            if (Style == 0 || Style == 1) DrawBars(n);
+            else if (Style == 2) DrawWave(n);
+            else if (Style == 3) DrawRing(n, dt);
+            dustC.Visibility = Dust ? Visibility.Visible : Visibility.Collapsed;
+            if (Dust) DrawDust(t, dt);
             DrawProgress(t);
         }
 
-        void DrawBars() {
+        void DrawBars(int n) {
             double W = bars.ActualWidth, H = bars.ActualHeight;
             if (W <= 0 || H <= 0) return;
-            double slot = W / NB, bw = Math.Max(2, slot * 0.6);
-            if (W != lastW || H != lastH) {
-                lastW = W; lastH = H;
-                for (int i = 0; i < NB; i++) {
+            double slot = W / n, bw = Math.Max(2, slot * 0.62);
+            if (W != lastW || H != lastH || laidOut != n) {
+                lastW = W; lastH = H; laidOut = n;
+                for (int i = 0; i < MAXB; i++) {
+                    bool use = i < n;
+                    rects[i].Visibility = Visibility.Collapsed; caps[i].Visibility = Visibility.Collapsed;
+                    if (!use) continue;
                     rects[i].Width = bw; caps[i].Width = bw;
+                    double r = Math.Min(4, bw / 2); rects[i].RadiusX = r; rects[i].RadiusY = r;
                     double x = i * slot + (slot - bw) / 2;
                     Canvas.SetLeft(rects[i], x); Canvas.SetLeft(caps[i], x);
                 }
+                Paint();
             }
-            for (int i = 0; i < NB; i++) {
-                double h = sm[i] * H;
-                if (h < 1.5) { rects[i].Visibility = Visibility.Hidden; }
+            int half = n / 2;
+            for (int i = 0; i < n; i++) {
+                // mirrored: the low notes in the middle, spreading out to both sides
+                int b = Style == 1 ? Math.Min(n - 1, Math.Abs(i - half) * 2) : i;
+                double v = sm[b];
+                double h = v * H;
+                var r = rects[i];
+                if (h < 2) { if (r.Visibility != Visibility.Collapsed) r.Visibility = Visibility.Collapsed; }
                 else {
-                    rects[i].Visibility = Visibility.Visible;
-                    rects[i].Height = h;
-                    Canvas.SetTop(rects[i], H - h);
+                    if (r.Visibility != Visibility.Visible) r.Visibility = Visibility.Visible;
+                    r.Height = h; Canvas.SetTop(r, H - h);
                 }
-                double cy = capY[i] * H;
-                if (cy < 4) caps[i].Visibility = Visibility.Hidden;
-                else { caps[i].Visibility = Visibility.Visible; Canvas.SetTop(caps[i], H - cy - 6); }
+                var c = caps[i];
+                double cy = capY[b] * H;
+                if (!Caps || cy < 6) { if (c.Visibility != Visibility.Collapsed) c.Visibility = Visibility.Collapsed; }
+                else { if (c.Visibility != Visibility.Visible) c.Visibility = Visibility.Visible; Canvas.SetTop(c, H - cy - 7); }
             }
         }
 
-        void DrawRing(double t) {
+        // a smooth filled wave along the bottom (a curve through the bands)
+        void DrawWave(int n) {
+            double W = waveC.ActualWidth, H = waveC.ActualHeight;
+            if (W <= 0 || H <= 0) return;
+            var pts = new Point[n + 2];
+            pts[0] = new Point(0, H - sm[0] * H * 0.9);
+            for (int i = 0; i < n; i++) pts[i + 1] = new Point((i + 0.5) * W / n, H - Math.Max(0, sm[i]) * H * 0.9);
+            pts[n + 1] = new Point(W, H - sm[n - 1] * H * 0.9);
+            var line = new StreamGeometry();
+            var fill = new StreamGeometry();
+            using (var a = line.Open()) Curve(a, pts, false, W, H);
+            using (var b = fill.Open()) Curve(b, pts, true, W, H);
+            line.Freeze(); fill.Freeze();
+            waveLine.Data = line; wave.Data = fill;
+        }
+        static void Curve(StreamGeometryContext g, Point[] p, bool closed, double W, double H) {
+            g.BeginFigure(closed ? new Point(0, H) : p[0], closed, closed);
+            if (closed) g.LineTo(p[0], false, false);
+            for (int i = 0; i < p.Length - 1; i++) {
+                Point p0 = p[Math.Max(0, i - 1)], p1 = p[i], p2 = p[i + 1], p3 = p[Math.Min(p.Length - 1, i + 2)];
+                var c1 = new Point(p1.X + (p2.X - p0.X) / 6, p1.Y + (p2.Y - p0.Y) / 6);
+                var c2 = new Point(p2.X - (p3.X - p1.X) / 6, p2.Y - (p3.Y - p1.Y) / 6);
+                g.BezierTo(c1, c2, p2, true, true);
+            }
+            if (closed) g.LineTo(new Point(W, H), false, false);
+        }
+
+        void DrawRing(int n, double dt) {
             if (cover.ActualWidth <= 0) return;
             Point c;
             try { c = cover.TranslatePoint(new Point(cover.ActualWidth / 2, cover.ActualHeight / 2), ringC); } catch { return; }
-            double r0 = Math.Max(cover.ActualWidth, cover.ActualHeight) * 0.5 * 1.16 + 12 + 10 * beat;
-            double turn = t * 0.06;
-            int half = NR / 2;
-            for (int i = 0; i < NR; i++) {
-                // mirrored, so the low notes sit at the top and bottom and the ring is symmetrical
-                int k = i < half ? i : NR - 1 - i;
-                int b = (int)((double)k / half * (NB - 1));
+            int m = Math.Min(MAXB * 2, n * 2);
+            if (laidOut != m) {
+                laidOut = m;
+                for (int i = 0; i < MAXB * 2; i++) spokes[i].Visibility = i < m ? Visibility.Visible : Visibility.Collapsed;
+                double th = Math.Max(2, Math.Min(5, 900.0 / m)); for (int i = 0; i < m; i++) spokes[i].StrokeThickness = th;
+            }
+            if (Spin) turn += dt * 0.12 * (0.4 + Level);
+            double r0 = Math.Max(cover.ActualWidth, cover.ActualHeight) * 0.5 * 1.15 + 14 + 8 * beat;
+            int half = m / 2;
+            for (int i = 0; i < m; i++) {
+                int k = i < half ? i : m - 1 - i;           // mirrored, so the ring is symmetrical
+                int b = Math.Min(n - 1, (int)((double)k / half * n));
                 double v = sm[b];
-                double a = turn + 2 * Math.PI * i / NR - Math.PI / 2;
-                double len = 4 + v * Math.Min(190, r0 * 0.95);
+                double a = turn + 2 * Math.PI * i / m - Math.PI / 2;
+                double len = 3 + v * Math.Min(190, r0 * 0.9);
                 double ca = Math.Cos(a), sa = Math.Sin(a);
                 var ln = spokes[i];
                 ln.X1 = c.X + ca * r0; ln.Y1 = c.Y + sa * r0;
                 ln.X2 = c.X + ca * (r0 + len); ln.Y2 = c.Y + sa * (r0 + len);
-                ln.Opacity = 0.35 + 0.65 * v;
+                ln.Opacity = 0.3 + 0.7 * Math.Min(1, v * 1.4);
             }
         }
 
@@ -512,21 +614,21 @@ namespace NtStage {
             for (int i = 0; i < ND; i++) {
                 var e = dust[i];
                 if (dx[i] < 0 || dy[i] < -40) {
-                    bool first = dx[i] < 0;                       // the first time: anywhere; after that: from below
+                    bool first = dx[i] < 0;
                     dx[i] = rnd.NextDouble() * W;
                     dy[i] = first ? rnd.NextDouble() * H : H + rnd.NextDouble() * 60;
-                    dv[i] = 12 + rnd.NextDouble() * 28;
-                    ds[i] = 3 + rnd.NextDouble() * 9;
+                    dv[i] = 10 + rnd.NextDouble() * 24;
+                    ds[i] = 3 + rnd.NextDouble() * 10;
                     dph[i] = rnd.NextDouble() * 6.28;
                     e.Width = ds[i]; e.Height = ds[i];
                 }
-                double speed = dv[i] * (0.4 + 1.6 * Level + 1.5 * beat) * (Playing ? 1 : 0.3);
+                double speed = dv[i] * (0.35 + 1.4 * Level * Lively + 1.2 * beat) * (Playing ? 1 : 0.3);
                 dy[i] -= speed * dt;
-                double sway = Math.Sin(t * 0.6 + dph[i]) * 18;
+                double sway = Math.Sin(t * 0.5 + dph[i]) * 20;
                 Canvas.SetLeft(e, dx[i] + sway);
                 Canvas.SetTop(e, dy[i]);
-                double fadeEdge = Math.Min(1, Math.Min(dy[i] / 120.0, (H - dy[i]) / 120.0));
-                e.Opacity = Math.Max(0, fadeEdge) * (0.15 + 0.5 * Level + 0.3 * beat) * wake;
+                double edge = Math.Min(1, Math.Min(dy[i] / 140.0, (H - dy[i]) / 140.0));
+                e.Opacity = Math.Max(0, edge) * (0.12 + 0.45 * Level + 0.25 * beat) * wake;
             }
         }
 
@@ -534,8 +636,65 @@ namespace NtStage {
             if (prog == null) return;
             if (progLen <= 0) { prog.Width = 0; return; }
             double p = progPos + (progRun ? t - progAt : 0);
-            double f = Math.Max(0, Math.Min(1, p / progLen));
-            prog.Width = progMax * f;
+            prog.Width = progMax * Math.Max(0, Math.Min(1, p / progLen));
+        }
+
+        // --- pictures ---
+        // a soft, blurred copy of the cover for the background, made once per song (so nothing blurs per frame)
+        public static BitmapSource Soften(BitmapSource src) {
+            if (src == null) return null;
+            const int S = 48;
+            var small = new TransformedBitmap(src, new ScaleTransform((double)S / src.PixelWidth, (double)S / src.PixelHeight));
+            var conv = new FormatConvertedBitmap(small, PixelFormats.Bgra32, null, 0);
+            int w = conv.PixelWidth, h = conv.PixelHeight, stride = w * 4;
+            var px = new byte[stride * h];
+            conv.CopyPixels(px, stride, 0);
+            var tmpb = new byte[px.Length];
+            for (int pass = 0; pass < 3; pass++) {
+                BoxBlur(px, tmpb, w, h, 3, true);
+                BoxBlur(tmpb, px, w, h, 3, false);
+            }
+            var outb = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, stride);
+            outb.Freeze();
+            return outb;
+        }
+        static void BoxBlur(byte[] src, byte[] dst, int w, int h, int r, bool horizontal) {
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                    for (int ch = 0; ch < 4; ch++) {
+                        int sum = 0, cnt = 0;
+                        for (int k = -r; k <= r; k++) {
+                            int xx = horizontal ? Math.Max(0, Math.Min(w - 1, x + k)) : x;
+                            int yy = horizontal ? y : Math.Max(0, Math.Min(h - 1, y + k));
+                            sum += src[(yy * w + xx) * 4 + ch]; cnt++;
+                        }
+                        dst[(y * w + x) * 4 + ch] = (byte)(sum / cnt);
+                    }
+        }
+        // the cover's main colour: its most colourful bright shade, so bars in "cover colour" stand out
+        public static Color Dominant(BitmapSource src) {
+            if (src == null) return Colors.OrangeRed;
+            var small = new TransformedBitmap(src, new ScaleTransform(24.0 / src.PixelWidth, 24.0 / src.PixelHeight));
+            var conv = new FormatConvertedBitmap(small, PixelFormats.Bgra32, null, 0);
+            int w = conv.PixelWidth, h = conv.PixelHeight, stride = w * 4;
+            var px = new byte[stride * h];
+            conv.CopyPixels(px, stride, 0);
+            double best = -1; Color pick = Colors.OrangeRed;
+            double rs = 0, gs = 0, bs = 0, ws = 0;
+            for (int i = 0; i < px.Length; i += 4) {
+                int b = px[i], g = px[i + 1], r = px[i + 2];
+                int mx = Math.Max(r, Math.Max(g, b)), mn = Math.Min(r, Math.Min(g, b));
+                double sat = mx == 0 ? 0 : (mx - mn) / (double)mx;
+                double score = sat * sat * (mx / 255.0);
+                rs += r * score; gs += g * score; bs += b * score; ws += score;
+                if (score > best) { best = score; pick = Color.FromRgb((byte)r, (byte)g, (byte)b); }
+            }
+            Color c = ws > 0.5 ? Color.FromRgb((byte)(rs / ws), (byte)(gs / ws), (byte)(bs / ws)) : pick;
+            // bright enough to glow on a dark screen
+            int top = Math.Max(c.R, Math.Max(c.G, c.B));
+            if (top < 200 && top > 0) { double k = 220.0 / top; c = Color.FromRgb((byte)Math.Min(255, c.R * k), (byte)Math.Min(255, c.G * k), (byte)Math.Min(255, c.B * k)); }
+            if (top == 0) c = Colors.OrangeRed;
+            return c;
         }
     }
 }

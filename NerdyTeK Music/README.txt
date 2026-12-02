@@ -34,9 +34,11 @@ START IT
   you can open in Notepad and read.)
   To start it with Windows: gear > "Start with Windows".
 
-IN WOW
-  Game Menu > Options > Graphics > Display Mode:  Windowed (Fullscreen).
-  Plain "Fullscreen" draws over everything, so the bar could not be seen.
+IN WOW (AND OTHER GAMES)
+  Run the game in Borderless Window / Windowed (Fullscreen) mode.
+  Exclusive "Fullscreen" draws over everything, so neither the bar nor
+  the full screen view could be seen.
+  WoW: Game Menu > Options > Graphics > Display Mode: Windowed (Fullscreen).
 
 THE BAR
   dancer | cover (your TeK logo when there is none) | player, song, artist | shuffle  prev  play  next  repeat | gear
@@ -54,22 +56,31 @@ THE BAR
     Music app from the Microsoft Store works that way.
 
 FULL SCREEN WITH VISUALS
-  Ctrl+Alt+F, double-click the cover on the bar, or right-click the bar
-  (or the icon by the clock) > "Full screen with visuals".
-  The cover, big, on a blurred copy of itself, with the song, the time
-  and play / pause / next / previous. Three looks (gear > Full screen):
-    Bars     bars along the bottom that move with the music
-    Ring     a ring of bars round the cover
-    Calm     no bars, only the cover's glow moves with the music
-  The bars follow the sound your PC is playing, low notes on the left,
-  from whichever speakers or headphones the music comes out of. The
-  cover beats and glows with the bass, soft specks float up faster when
-  it is loud, the background breathes, and every change (a new song, a
-  new cover, opening and closing) fades and slides instead of jumping.
-  After three seconds without the mouse moving, the buttons and the
-  pointer step aside. Esc, a double-click or Ctrl+Alt+F leaves it.
+  Open it with the full screen button on the bar, Ctrl+Alt+F, a
+  double-click on the cover, the TeK button on the taskbar, or the
+  right-click menu. Esc, a double-click or Ctrl+Alt+F leaves it.
   Space plays / pauses, Left / Right go to the previous / next song.
-  It covers the screen the bar is on. The bar steps aside meanwhile.
+  The cover, big, on a soft blurred copy of itself, with the song, the
+  time and the buttons. The visuals follow the sound your PC is playing,
+  from whichever speakers or headphones the music comes out of.
+  The gear (top right) has every look, and changes show straight away:
+    Look         bars, mirrored bars, a smooth wave, a ring round the
+                 cover, or calm (only the glow and the light move)
+    Colours      your colour, the cover's colour, rainbow, or your
+                 colour fading to white
+    Sliders      how lively, snappy or silky, how many bars, the glow
+                 round the cover, how bright the background is
+    Switches     caps on the bars, floating light, the cover beating
+                 with the bass, turning the ring, the background
+                 drifting, the clock
+  After three seconds without the mouse moving, the buttons and the
+  pointer fade away. It covers the screen the bar is on.
+
+THE TASKBAR
+  NerdyTeK Music has its own TeK button on the taskbar (no PowerShell
+  window). Click it to open or close the full screen. Right-click it >
+  Close window closes NerdyTeK Music. The TeK icon by the clock does the
+  rest (show / hide the bar, settings, close).
 
 THE GEAR (SETTINGS) - everything is here, nothing needs typing
   Look        Theme: the same eight as the NerdyTeK addons (Horde,
@@ -85,8 +96,8 @@ THE GEAR (SETTINGS) - everything is here, nothing needs typing
               the border, the dude, the bars and the progress line; how
               solid the background is; round, soft or square corners;
               the border on or off; the artist line on or off.
-  Full screen Go full screen now, which visuals (bars, ring, calm), and
-              whether the blurred cover behind it drifts slowly.
+  Full screen Go full screen now, and every full screen look (see
+              FULL SCREEN WITH VISUALS above).
   When        Pop up for 5 seconds when the song changes (even when you
               hid it), hide when nothing is playing, lock it in place.
   Where       Six buttons: top left / middle / right, bottom left /

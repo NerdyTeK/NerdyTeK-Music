@@ -15,7 +15,8 @@ It drives the music player you already use, so your playlists stay where they ar
 ## What it does
 
 - **The bar:** the album cover, the song and artist, play / pause, previous, next, shuffle and repeat, and a line showing how far into the song you are. Song names too long for the bar scroll along.
-- **Full screen with visuals:** `Ctrl+Alt+F` (or double-click the cover) fills the screen with the cover on a blurred copy of itself, the song and the time, and bars or a ring that move with the music. `Esc` leaves it.
+- **Full screen with visuals:** the full screen button, `Ctrl+Alt+F`, a double-click on the cover or the TeK taskbar button fills the screen with the cover on a soft blurred copy of itself, the song and the time, and visuals that move with your music: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Pick the colours (yours, the cover's, rainbow), how lively, how smooth, how many bars, the glow, the brightness, floating light and more. `Esc` leaves it.
+- **Its own taskbar button:** a TeK button on the taskbar (no PowerShell window). Click it for the full screen.
 - **Hotkeys that work in the game:** `Ctrl+Alt+P` play / pause, `Ctrl+Alt+←/→` previous / next, `Ctrl+Alt+↑/↓` volume, `Ctrl+Alt+M` show or hide the bar, `Ctrl+Alt+F` full screen, `Ctrl+Alt+Shift+arrows` move it.
 - **Covers that always show:** when a player sends no cover or no song length, the bar can look them up in Apple's free iTunes search (you can turn that off).
 - **Make it yours:** eight colour themes or your own colour, three sizes, how see-through it is, round or square corners, and an animated border (a glow that breathes with the music, a spinning colour, or a rainbow).
@@ -28,7 +29,10 @@ It drives the music player you already use, so your playlists stay where they ar
 2. Double-click **Start NerdyTeK Music.cmd**.
 3. Right-click the bar for settings, hide or close. There's also a TeK icon by the clock.
 
-In World of Warcraft, set **Options > Graphics > Display Mode** to **Windowed (Fullscreen)**. Plain Fullscreen draws over everything, including this bar.
+> [!IMPORTANT]
+> **Run your game in Borderless Window or Windowed (Fullscreen) mode.** In exclusive Fullscreen the game draws over everything on the screen, including this bar and its full screen view.
+> In World of Warcraft: **Options > Graphics > Display Mode > Windowed (Fullscreen)**. Most games call it *Borderless*, *Borderless Window* or *Windowed Fullscreen*.
+
 
 Works on Windows 10 and 11 with the PowerShell that comes with Windows. Nothing to install.
 
