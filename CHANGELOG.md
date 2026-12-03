@@ -1,5 +1,10 @@
 # What's new
 
+## 2026-12-03: NerdyTeK Music 1.9.1
+
+- Hotkeys are now OFF unless you turn them on (Settings > Player). The buttons on the bar and your keyboard's media keys work without them, and the bar no longer takes Ctrl+Alt keys away from other programs.
+- If you had them on, they are switched off once by this update. Turn them back on in Settings if you use them.
+
 ## 2026-12-03: NerdyTeK Music 1.9.0
 
 - A volume button and a small slider on the bar for the player's own volume (click the button to mute). Nothing else on your PC changes.

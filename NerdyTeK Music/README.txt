@@ -1,4 +1,4 @@
-NerdyTeK Music  v1.9.0                             made by TeK / NerdyTeK
+NerdyTeK Music  v1.9.1                             made by TeK / NerdyTeK
 ==========================================================================
 A small music bar that floats on top of World of Warcraft, so you never
 have to tab out. It drives the player you already use - Spotify, Apple
@@ -124,7 +124,8 @@ THE GEAR (SETTINGS) - everything is here, nothing needs typing
   Buttons     Open the log, open the settings folder, back to default,
               close NerdyTeK Music.
 
-HOTKEYS (they work while you are in the game)
+HOTKEYS (OFF unless you turn them on: Settings > Player. The buttons on
+the bar and your keyboard's media keys work without them.)
   Ctrl+Alt+Space   play / pause   (Ctrl+Alt+P does the same - handy
                    when another program already uses Space)
   Ctrl+Alt+Right   next song            Ctrl+Alt+Left   previous song

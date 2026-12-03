@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.0'
+$Version = '1.9.1'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -52,7 +52,7 @@ $Defaults = [ordered]@{
     x = -1; y = 40; source = 'auto'; vlcPassword = ''; vlcPort = 8080
     theme = 'horde'; size = 'normal'; idleOpacity = 0.6
     showCover = $true; showProgress = $true; showShuffle = $false; showVolume = $true
-    popOnChange = $true; hideWhenIdle = $false; locked = $false; hotkeys = $true; hidden = $false; dancer = 'dude'; dancerFile = ''
+    popOnChange = $true; hideWhenIdle = $false; locked = $false; hotkeys = $false; hidden = $false; dancer = 'dude'; dancerFile = ''
     accent = ''; bgAlpha = 0.94; corners = 'round'; border = $true; showArtist = $true
     scrollTitle = $true; animations = $true; borderFx = 'none'; lookupCovers = $true
     fsViz = 'bars'; fsDrift = $true; fsColor = 'theme'; fsLively = 1.0; fsSmooth = 0.6; fsCount = 64; fsGlow = 1.0; fsBright = 0.55
@@ -75,6 +75,12 @@ if ([int]$(if ($Cfg.PSObject.Properties['cfgVersion']) { $Cfg.cfgVersion } else 
 if ([int]$Cfg.cfgVersion -lt 4) {
     $Cfg.cfgVersion = 4
     $Cfg | Add-Member -NotePropertyName showShuffle -NotePropertyValue $false -Force
+}
+# 1.9.1: hotkeys are OFF unless you turn them on (TeK, 3 Dec 2026: "we dont need hotkeys ... people can click or
+# use media keys"). They grabbed Ctrl+Alt keys from every other program, which is not a thing to do unasked.
+if ([int]$Cfg.cfgVersion -lt 5) {
+    $Cfg.cfgVersion = 5
+    $Cfg | Add-Member -NotePropertyName hotkeys -NotePropertyValue $false -Force
 }
 function Save-Cfg { try { $Cfg | ConvertTo-Json | Set-Content -Path $CfgFile } catch { Log "settings could not be saved: $_" } }
 
@@ -2224,7 +2230,7 @@ function Set-Autostart([bool]$on) {
       <TextBlock x:Name="H4" Text="PLAYER AND KEYS" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,8,0,4"/>
       <TextBlock Text="Which player it controls" Foreground="#B8ADA3" FontSize="12"/>
       <ComboBox x:Name="Source"/>
-      <CheckBox x:Name="Hotkeys" Content="Hotkeys: Ctrl+Alt + Space or P, Left, Right, Up, Down, M, F (Shift+arrows move the bar)"/>
+      <CheckBox x:Name="Hotkeys" Content="Hotkeys (off unless you want them): Ctrl+Alt + Space or P, Left, Right, Up, Down, M, F"/>
       <TextBlock x:Name="HotInfo" Foreground="#B8ADA3" FontSize="11" TextWrapping="Wrap" Margin="22,0,0,4"/>
       <CheckBox x:Name="Autostart" Content="Start with Windows"/>
 
@@ -2461,7 +2467,7 @@ function Show-Settings([string]$section = '') {
             $script:SetWin.Close(); Show-Settings 'H8'
         })
         $S.StageGo.Add_Click({ if ($script:StageWin) { $script:StageWin.Activate() } else { $script:SetWin.Close(); Open-Stage } })
-        $S.HotInfo.Text = $(if ($script:HotTaken.Count -gt 0) { 'Another program already uses: ' + ($script:HotTaken -join ', ') + '. The others work.' } else { 'All hotkeys work.' })
+        $S.HotInfo.Text = $(if (-not $Cfg.hotkeys) { 'Off. The buttons on the bar and your keyboard''s media keys work without them.' } elseif ($script:HotTaken.Count -gt 0) { 'Another program already uses: ' + ($script:HotTaken -join ', ') + '. The others work.' } else { 'All hotkeys work.' })
         $S.PosTL.Add_Click({ Place-At 'tl' }); $S.PosT.Add_Click({ Place-At 't' }); $S.PosTR.Add_Click({ Place-At 'tr' })
         $S.PosBL.Add_Click({ Place-At 'bl' }); $S.PosB.Add_Click({ Place-At 'b' }); $S.PosBR.Add_Click({ Place-At 'br' })
         $S.HowTo.Add_Click({ Open-Help })
