@@ -1,5 +1,10 @@
 # What's new
 
+## 2026-12-03: NerdyTeK Music 1.9.3
+
+- Every label, tooltip and message now uses American spelling.
+- Nothing else changed. Your settings are kept.
+
 ## 2026-12-03: NerdyTeK Music 1.9.2
 
 - Bars linked under the Music bar (NerdyTeK GoXLR, NerdyTeK Audio) now move with it as you drag, instead of trailing behind. The bar says where it is the moment it moves.

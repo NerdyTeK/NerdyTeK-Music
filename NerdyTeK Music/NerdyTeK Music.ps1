@@ -9,7 +9,7 @@
 #   Ctrl+Alt+Up      volume up            Ctrl+Alt+Down    volume down   Ctrl+Alt+M      show / hide the bar
 #   Ctrl+Alt+F       full screen with visuals (also: double-click the cover, or right-click the bar)
 #
-# The gear on the bar opens the settings: the same eight themes as the NerdyTeK addons (or the colours of
+# The gear on the bar opens the settings: the same eight themes as the NerdyTeK addons (or the colors of
 # the player you are using), size, see-through, cover, progress bar, shuffle/repeat buttons, pop-up when the
 # song changes, hide when nothing plays, lock in place, where on screen, hotkeys, start with Windows, VLC.
 #
@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.2'
+$Version = '1.9.3'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -177,7 +177,7 @@ function Show-Vol {
     return $v
 }
 
-# --- themes: the same eight as the NerdyTeK addons, plus the colours of the player you are using ------------
+# --- themes: the same eight as the NerdyTeK addons, plus the colors of the player you are using ------------
 #   bg, card (buttons), hover, accent (border, progress), gold (the small line), text, dim
 $Themes = [ordered]@{
     horde    = @{ name = 'Horde';    bg = '#0F0D0D'; card = '#2A2223'; hover = '#662E2B'; accent = '#FF4D4D'; gold = '#FFD12E'; text = '#F5F0E6'; dim = '#B8ADA3' }
@@ -188,16 +188,16 @@ $Themes = [ordered]@{
     forest   = @{ name = 'Forest';   bg = '#0B110B'; card = '#1C281B'; hover = '#3D6B38'; accent = '#8FCB5A'; gold = '#DBEB73'; text = '#EDFAE0'; dim = '#B3C7A3' }
     frost    = @{ name = 'Frost';    bg = '#0B0F14'; card = '#1A2430'; hover = '#33638C'; accent = '#66C8FF'; gold = '#B3EBFF'; text = '#EDF7FF'; dim = '#ADC2D1' }
     graphite = @{ name = 'Graphite'; bg = '#121214'; card = '#25262B'; hover = '#575C6B'; accent = '#C8C8D2'; gold = '#E6E6F0'; text = '#F2F4FA'; dim = '#B3B5C2' }
-    player   = @{ name = 'Player colours (changes with the player)' }
+    player   = @{ name = 'Player colors (changes with the player)' }
 }
-# the "player colours" theme: the accent follows whatever is playing
+# the "player colors" theme: the accent follows whatever is playing
 $PlayerAccent = @{ spotify = '#1ED760'; apple = '#FA2D48'; vlc = '#FF8800'; other = '#FFD12E' }
 $Sizes = [ordered]@{ small = 0.85; normal = 1.0; large = 1.25 }
 $Dancers = [ordered]@{ dude = 'The little dude'; bars = 'Dancing bars'; tek = 'My TeK logo (animated)'; mine = 'My own picture, GIF or video'; none = 'Nobody' }
 $Corners = [ordered]@{ round = 18; soft = 10; square = 3 }
 $StageVizes = [ordered]@{ bars = 'Bars along the bottom'; mirror = 'Mirrored bars (low notes in the middle)'; wave = 'A smooth wave'; ring = 'A ring round the cover'; calm = 'Calm (only the glow and the light move)' }
-$StageColors = [ordered]@{ theme = 'My colour (the theme)'; cover = 'The colour of the cover'; rainbow = 'Rainbow'; white = 'My colour fading to white' }
-$BorderFxs = [ordered]@{ none = 'Off'; glow = 'Glow (pulses while music plays)'; spin = 'Spinning colour'; rainbow = 'Rainbow' }
+$StageColors = [ordered]@{ theme = 'My color (the theme)'; cover = 'The color of the cover'; rainbow = 'Rainbow'; white = 'My color fading to white' }
+$BorderFxs = [ordered]@{ none = 'Off'; glow = 'Glow (pulses while music plays)'; spin = 'Spinning color'; rainbow = 'Rainbow' }
 $Swatches = [ordered]@{ '' = 'Theme'; '#FF4D4D' = 'Red'; '#FF8A1F' = 'Orange'; '#FFD12E' = 'Gold'; '#5BE05B' = 'Green'; '#3FD6E0' = 'Cyan'; '#5B9BFF' = 'Blue'; '#B37DFF' = 'Purple'; '#FF6FB5' = 'Pink'; '#F2F2F2' = 'White' }
 
 # --- the helper that talks to the players -----------------------------------------------------------------
@@ -285,7 +285,7 @@ function Read-Art($props) {
 
 # --- covers and song lengths the player does not give: Apple's public music search ------------------------
 # Apple Music's Windows app often hands Windows no cover and no song length. When that happens (and the
-# setting is on) the song's name and artist are looked up in Apple's free iTunes search - the same catalogue
+# setting is on) the song's name and artist are looked up in Apple's free iTunes search - the same catalog
 # Apple Music uses - and the cover and length from there are used. Asked once per song, without waiting:
 # the bar keeps following play / pause while the answer comes.
 $script:Http = $null
@@ -663,7 +663,7 @@ function Do-Action([string]$what) {
             <Rectangle Canvas.Left="26.8" Canvas.Top="27" Width="3.2" Height="11" RadiusX="1.6" RadiusY="1.6" Fill="{DynamicResource TextBrush}" RenderTransformOrigin="0.5,0">
               <Rectangle.RenderTransform><RotateTransform x:Name="ArmR"/></Rectangle.RenderTransform>
             </Rectangle>
-            <!-- body: a hoodie in the theme colour -->
+            <!-- body: a hoodie in the theme color -->
             <Rectangle Canvas.Left="12" Canvas.Top="25" Width="16" Height="17" RadiusX="6" RadiusY="6" Fill="{DynamicResource AccentBrush}"/>
             <!-- head, face and headphones -->
             <Canvas>
@@ -729,7 +729,7 @@ function Do-Action([string]$what) {
         <Button x:Name="Full" Style="{StaticResource Btn}" Content="&#xE740;" FontSize="13" Margin="0,0,4,0" ToolTip="Full screen with visuals  (Ctrl+Alt+F, or double-click the cover)"/>
         <StackPanel Orientation="Vertical" VerticalAlignment="Center">
           <Button x:Name="Close" Style="{StaticResource Mini}" Content="&#xE711;" Margin="0,0,0,3" ToolTip="Close NerdyTeK Music"/>
-          <Button x:Name="Gear" Style="{StaticResource Mini}" Content="&#xE713;" ToolTip="Settings: themes, colours, dancer, size, hotkeys, VLC"/>
+          <Button x:Name="Gear" Style="{StaticResource Mini}" Content="&#xE713;" ToolTip="Settings: themes, colors, dancer, size, hotkeys, VLC"/>
         </StackPanel>
       </StackPanel>
       <Grid x:Name="ProgressRow" Grid.Row="1" Grid.ColumnSpan="4" Margin="2,7,2,0" Height="7" Background="Transparent">
@@ -751,8 +751,8 @@ $BC = New-Object System.Windows.Media.BrushConverter
 function Brush([string]$hex) { $BC.ConvertFromString($hex) }
 
 $script:Kind = 'other'
-# the colour of the border, the dude's hoodie, the bars and the progress line: your own colour if you picked
-# one, else the player's (Player colours theme), else the theme's
+# the color of the border, the dude's hoodie, the bars and the progress line: your own color if you picked
+# one, else the player's (Player colors theme), else the theme's
 function Accent-Of($t) {
     if ([string]$Cfg.accent -match '^#[0-9A-Fa-f]{6}$') { return [string]$Cfg.accent }
     if ([string]$Cfg.theme -eq 'player') { $a = $PlayerAccent[$script:Kind]; if ($a) { return $a } else { return $PlayerAccent.other } }
@@ -791,7 +791,7 @@ function Tween($from, $to, [double]$ms, $ease) {
     $a
 }
 
-# the animated border: a glow that breathes with the music, a colour that runs round the edge, or a rainbow
+# the animated border: a glow that breathes with the music, a color that runs round the edge, or a rainbow
 $script:GlowFx = $null
 function Apply-BorderFx {
     $fx = [string]$Cfg.borderFx
@@ -895,7 +895,7 @@ function Animate-Press($zoom) {
         $zoom.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, (Tween 0.8 1 300 $back))
     } catch { }
 }
-# the player colours theme repaints with the player, so it keeps its own base look
+# the player colors theme repaints with the player, so it keeps its own base look
 $Themes.player.bg = $Themes.graphite.bg; $Themes.player.card = $Themes.graphite.card; $Themes.player.hover = $Themes.graphite.hover
 $Themes.player.gold = $Themes.graphite.gold; $Themes.player.text = $Themes.graphite.text; $Themes.player.dim = $Themes.graphite.dim
 
@@ -1455,7 +1455,7 @@ $HelpItems = @(
     @{ icon = 0xE768; name = 'Play or pause'; text = 'Same as the play key on your keyboard.' },
     @{ icon = 0xE893; name = 'Next'; text = 'The next song.' },
     @{ icon = 0xE740; name = 'Full screen'; text = 'The cover, big, with visuals that move with the music. Esc or a double-click leaves it.' },
-    @{ icon = 0xE713; name = 'Settings'; text = 'Looks, colours, size, what shows on the bar, full screen visuals, where the bar sits.' },
+    @{ icon = 0xE713; name = 'Settings'; text = 'Looks, colors, size, what shows on the bar, full screen visuals, where the bar sits.' },
     @{ icon = 0xE711; name = 'Close'; text = 'Closes NerdyTeK Music. Your music keeps playing.' },
     @{ head = 'Full screen' },
     @{ name = 'Visuals'; text = 'Bars, mirrored bars, a wave, a ring or calm. They follow the real sound coming out of your PC. Change the look in Settings, Full screen.' },
@@ -1639,7 +1639,7 @@ $timer.Add_Tick({
     </StackPanel>
     <StackPanel x:Name="STopRight" Orientation="Horizontal" VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,28,32,0">
       <TextBlock x:Name="SClock" FontFamily="Segoe UI Light" FontSize="34" Foreground="White" VerticalAlignment="Center" Margin="0,0,18,0"/>
-      <Button x:Name="SGear" Style="{StaticResource Big}" Content="&#xE713;" Width="46" Height="46" FontSize="16" ToolTip="Full screen looks: style, colours, how lively, how smooth..."/>
+      <Button x:Name="SGear" Style="{StaticResource Big}" Content="&#xE713;" Width="46" Height="46" FontSize="16" ToolTip="Full screen looks: style, colors, how lively, how smooth..."/>
       <Button x:Name="SClose" Style="{StaticResource Big}" Content="&#xE73F;" Width="46" Height="46" FontSize="16" ToolTip="Leave full screen (Esc)"/>
     </StackPanel>
     <Image x:Name="SDancer" Width="150" Height="150" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,40,80" Visibility="Collapsed" IsHitTestVisible="False" RenderTransformOrigin="0.5,1">
@@ -1756,7 +1756,7 @@ function Stage-Art($art) {
         $St.CoverBox.Background = Brush '#22FFFFFF'
         $St.NoArtLogo.Visibility = 'Visible'
     }
-    # the cover's own colour (for "the colour of the cover"), and a soft blurred copy for the background, made
+    # the cover's own color (for "the color of the cover"), and a soft blurred copy for the background, made
     # once here so nothing has to blur every frame
     $soft = $null
     $script:CoverColor = $null
@@ -2164,7 +2164,7 @@ function Set-Autostart([bool]$on) {
       <CheckBox x:Name="ShowVolume" Content="Show the volume button and its little slider (the player's own volume only)"/>
 
       <TextBlock x:Name="H6" Text="CUSTOMIZE" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
-      <TextBlock Text="My colour (border, dude, bars, progress line)" Foreground="#B8ADA3" FontSize="12"/>
+      <TextBlock Text="My color (border, dude, bars, progress line)" Foreground="#B8ADA3" FontSize="12"/>
       <WrapPanel x:Name="Swatches" Margin="0,4,0,2"/>
       <Grid Margin="0,0,0,6">
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
@@ -2175,12 +2175,12 @@ function Set-Autostart([bool]$on) {
       <Slider x:Name="BgAlpha" Minimum="0.3" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
       <TextBlock Text="Corners" Foreground="#B8ADA3" FontSize="12"/>
       <ComboBox x:Name="CornerBox"/>
-      <CheckBox x:Name="Border" Content="Show the coloured border"/>
+      <CheckBox x:Name="Border" Content="Show the colored border"/>
       <CheckBox x:Name="ShowArtist" Content="Show the artist line"/>
 
       <TextBlock x:Name="H7" Text="MOTION" Foreground="#FFD12E" FontFamily="Segoe UI Semibold" FontSize="11" Margin="0,12,0,4"/>
       <TextBlock Text="Animated border" Foreground="#B8ADA3" FontSize="12"/>
-      <ComboBox x:Name="BorderFx" ToolTip="Glow breathes while music plays. Spinning colour and Rainbow run round the edge. Uses a little more of your PC than Off."/>
+      <ComboBox x:Name="BorderFx" ToolTip="Glow breathes while music plays. Spinning color and Rainbow run round the edge. Uses a little more of your PC than Off."/>
       <CheckBox x:Name="ScrollTitle" Content="Scroll song names that are too long to fit"/>
       <CheckBox x:Name="Animations" Content="Animate new songs, button presses and the progress dot"/>
       <CheckBox x:Name="LookupCovers" Content="Find missing covers and song lengths online"
@@ -2192,7 +2192,7 @@ function Set-Autostart([bool]$on) {
       <Button x:Name="StageGo" Content="Go full screen now" HorizontalAlignment="Left" Margin="0,6,0,6"/>
       <TextBlock Text="Look" Foreground="#B8ADA3" FontSize="12"/>
       <ComboBox x:Name="StageViz"/>
-      <TextBlock Text="Colours" Foreground="#B8ADA3" FontSize="12"/>
+      <TextBlock Text="Colors" Foreground="#B8ADA3" FontSize="12"/>
       <ComboBox x:Name="StageColor"/>
       <TextBlock x:Name="LivelyLabel" Text="How lively" Foreground="#B8ADA3" FontSize="12"/>
       <Slider x:Name="StageLively" Minimum="0.4" Maximum="2" TickFrequency="0.1" IsSnapToTickEnabled="True" Margin="0,4,0,6"/>
@@ -2388,12 +2388,12 @@ function Show-Settings([string]$section = '') {
         $S.BgLabel.Text = Bg-Text
         foreach ($k in @('Round', 'Soft', 'Square')) { $null = $S.CornerBox.Items.Add($k) }
         $S.CornerBox.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($Corners.Keys), [string]$Cfg.corners))
-        # the colour swatches: one round button each
+        # the color swatches: one round button each
         foreach ($hex in $Swatches.Keys) {
             $b = New-Object System.Windows.Controls.Button
             $b.Content = $Swatches[$hex]
             $b.Tag = $hex
-            $b.ToolTip = $(if ($hex) { "Use $($Swatches[$hex]) ($hex)" } else { 'Use the theme colour' })
+            $b.ToolTip = $(if ($hex) { "Use $($Swatches[$hex]) ($hex)" } else { 'Use the theme color' })
             if ($hex) { $b.Foreground = Brush $hex }
             $b.Add_Click({
                 param($sender, $e)

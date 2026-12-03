@@ -360,7 +360,7 @@ namespace NtStage {
         // --- the settings (gear > Full screen), changed live ---
         public int Style = 0;          // 0 bars, 1 mirrored bars, 2 wave, 3 ring, 4 calm
         public int BarCount = 64;         // how many bars
-        public int ColorMode = 0;      // 0 theme colour, 1 the cover's colour, 2 rainbow, 3 colour to white
+        public int ColorMode = 0;      // 0 theme color, 1 the cover's color, 2 rainbow, 3 color to white
         public double Lively = 1.0;    // how big the motion is, 0.4 .. 2
         public double Smooth = 0.6;    // 0 snappy .. 1 silky
         public double GlowAmount = 1.0;
@@ -418,7 +418,7 @@ namespace NtStage {
                          case 3: g = q; b = 1; break; case 4: r = f; b = 1; break; default: r = 1; b = q; break; }
             return Color.FromRgb((byte)(80 + 175 * r), (byte)(80 + 175 * g), (byte)(80 + 175 * b));
         }
-        // the colour of bar i of n
+        // the color of bar i of n
         Color ColorAt(int i, int n) {
             double t = n <= 1 ? 0 : (double)i / (n - 1);
             if (ColorMode == 2) return Hue(t * 0.85);
@@ -513,7 +513,7 @@ namespace NtStage {
             float lv = (total / n) * 0.5f + avgLow * 0.5f;
             Level += (lv - Level) * (float)Math.Min(1, dt * 6);
 
-            // the glow behind the cover (a soft coloured shape that only changes size and strength: cheap)
+            // the glow behind the cover (a soft colored shape that only changes size and strength: cheap)
             if (glowBox != null) glowBox.Opacity = Math.Min(1, GlowAmount * (0.25 + 0.55 * Level + 0.2 * beat));
             if (glowZoom != null) { double gz = 1.04 + 0.10 * Level * GlowAmount + 0.05 * beat; glowZoom.ScaleX = gz; glowZoom.ScaleY = gz; }
             if (pulse != null) { double z = Beat ? 1 + 0.02 * avgLow + 0.025 * beat : 1; pulse.ScaleX = z; pulse.ScaleY = z; }
@@ -695,7 +695,7 @@ namespace NtStage {
                         dst[(y * w + x) * 4 + ch] = (byte)(sum / cnt);
                     }
         }
-        // the cover's main colour: its most colourful bright shade, so bars in "cover colour" stand out
+        // the cover's main color: its most colorful bright shade, so bars in "cover color" stand out
         public static Color Dominant(BitmapSource src) {
             if (src == null) return Colors.OrangeRed;
             var small = new TransformedBitmap(src, new ScaleTransform(24.0 / src.PixelWidth, 24.0 / src.PixelHeight));
