@@ -14,6 +14,8 @@ It drives the music player you already use, so your playlists stay where they ar
 
 ## What it does
 
+> **Want both apps?** NerdyTeK Music and NerdyTeK GoXLR come together in one download: [NerdyTeK Apps](https://github.com/NerdyTeK/NerdyTeK-Apps/releases/latest). Each works alone, and they link when both are running.
+
 - **The bar:** the album cover, the song and artist, play / pause, previous, next, a volume button with a small slider for the player's own volume, and a line showing how far into the song you are. (Shuffle and repeat buttons can be switched on in the settings.) Song names too long for the bar scroll along.
 - **Full screen with visuals:** the full screen button, `Ctrl+Alt+F`, a double-click on the cover or the TeK taskbar button fills the screen with the cover on a soft blurred copy of itself, the song and the time, and visuals that move with your music: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Pick the colours (yours, the cover's, rainbow), how lively, how smooth, how many bars, the glow, the brightness, floating light and more. `Esc` leaves it.
 - **Its own taskbar button:** a TeK button on the taskbar (no PowerShell window). Click it for the full screen.
