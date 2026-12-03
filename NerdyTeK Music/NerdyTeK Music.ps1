@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.1'
+$Version = '1.9.2'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -1479,12 +1479,14 @@ function Publish-Bar([bool]$closing = $false) {
         $vis = (-not $closing) -and $Win.IsVisible -and (-not $script:StageWin)
         $sig = '{0}|{1}|{2}|{3}|{4}' -f [int]$Win.Left, [int]$Win.Top, [int]$Win.ActualWidth, [int]$Win.ActualHeight, $vis
         if ($sig -eq $script:BarSig) { return }
-        $script:BarSig = $sig
         $json = '{"x":' + [int]$Win.Left + ',"y":' + [int]$Win.Top + ',"w":' + [int]$Win.ActualWidth + ',"h":' + [int]$Win.ActualHeight + ',"visible":' + $(if ($vis) { 'true' } else { 'false' }) + '}'
         [IO.File]::WriteAllText($BarFile, $json)
+        $script:BarSig = $sig          # (1.9.2) only once it is really written: a write that lost a race is tried again
     } catch { }
 }
 
+# (1.9.2) the moment the bar moves, say where it is: bars linked under it then move with it instead of trailing
+$Win.Add_LocationChanged({ Publish-Bar })
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(100)
 $timer.Add_Tick({

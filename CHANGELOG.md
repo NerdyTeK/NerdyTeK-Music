@@ -1,5 +1,10 @@
 # What's new
 
+## 2026-12-03: NerdyTeK Music 1.9.2
+
+- Bars linked under the Music bar (NerdyTeK GoXLR, NerdyTeK Audio) now move with it as you drag, instead of trailing behind. The bar says where it is the moment it moves.
+- Fixed: a position that failed to save is tried again, so a linked bar can no longer be left a little out of place.
+
 ## 2026-12-03: NerdyTeK Music 1.9.1
 
 - Hotkeys are now OFF unless you turn them on (Settings > Player). The buttons on the bar and your keyboard's media keys work without them, and the bar no longer takes Ctrl+Alt keys away from other programs.
