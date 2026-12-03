@@ -34,7 +34,7 @@ NEW IN 1.4
   - A new song pops its cover in and slides its name in. Buttons squeeze
     when pressed.
   - Animated border (gear > MOTION): Glow (breathes while music plays),
-    Spinning colour, or Rainbow.
+    Spinning color, or Rainbow.
   - The settings window scrolls if your screen is not tall enough.
 
 WHY IT IS NOT AN ADDON
@@ -81,8 +81,8 @@ FULL SCREEN WITH VISUALS
   The gear (top right) has every look, and changes show straight away:
     Look         bars, mirrored bars, a smooth wave, a ring round the
                  cover, or calm (only the glow and the light move)
-    Colours      your colour, the cover's colour, rainbow, or your
-                 colour fading to white
+    Colors      your color, the cover's color, rainbow, or your
+                 color fading to white
     Sliders      how lively, snappy or silky, how many bars, the glow
                  round the cover, how bright the background is
     Switches     caps on the bars, floating light, the cover beating
@@ -101,14 +101,14 @@ THE TASKBAR
 THE GEAR (SETTINGS) - everything is here, nothing needs typing
   Look        Theme: the same eight as the NerdyTeK addons (Horde,
               Alliance, Forsaken, Goblin, Void, Forest, Frost, Graphite)
-              or "Player colours" (green for Spotify, red for Apple Music,
+              or "Player colors" (green for Spotify, red for Apple Music,
               orange for VLC). Size: small, normal, large.
               Who dances: the little dude, dancing bars, your animated
               TeK logo, YOUR OWN picture / GIF / short video (press
               "Choose my own..."), or nobody. It moves while music plays.
               How see-through it is. Cover, progress line, shuffle/repeat
               buttons on or off.
-  Customize   Your own colour (swatches, or type one like #FF8800) for
+  Customize   Your own color (swatches, or type one like #FF8800) for
               the border, the dude, the bars and the progress line; how
               solid the background is; round, soft or square corners;
               the border on or off; the artist line on or off.

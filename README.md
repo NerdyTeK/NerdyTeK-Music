@@ -21,12 +21,12 @@ It drives the music player you already use, so your playlists stay where they ar
 > **Want both apps?** NerdyTeK Music and NerdyTeK GoXLR come together in one download: [NerdyTeK Apps](https://github.com/NerdyTeK/NerdyTeK-Apps/releases/latest). Each works alone, and they link when both are running.
 
 - **The bar:** the album cover, the song and artist, play / pause, previous, next, a volume button with a small slider for the player's own volume, and a line showing how far into the song you are. (Shuffle and repeat buttons can be switched on in the settings.) Song names too long for the bar scroll along.
-- **Full screen with visuals:** the full screen button, `Ctrl+Alt+F`, a double-click on the cover or the TeK taskbar button fills the screen with the cover on a soft blurred copy of itself, the song and the time, and visuals that move with your music: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Pick the colours (yours, the cover's, rainbow), how lively, how smooth, how many bars, the glow, the brightness, floating light and more. `Esc` leaves it.
+- **Full screen with visuals:** the full screen button, `Ctrl+Alt+F`, a double-click on the cover or the TeK taskbar button fills the screen with the cover on a soft blurred copy of itself, the song and the time, and visuals that move with your music: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Pick the colors (yours, the cover's, rainbow), how lively, how smooth, how many bars, the glow, the brightness, floating light and more. `Esc` leaves it.
 - **Its own taskbar button:** a TeK button on the taskbar (no PowerShell window). Click it for the full screen.
 - **Hotkeys, if you want them (off until you turn them on in Settings > Player):** `Ctrl+Alt+P` play / pause, `Ctrl+Alt+←/→` previous / next, `Ctrl+Alt+↑/↓` volume, `Ctrl+Alt+M` show or hide the bar, `Ctrl+Alt+F` full screen, `Ctrl+Alt+Shift+arrows` move it.
 - **Covers that always show:** when a player sends no cover or no song length, the bar can look them up in Apple's free iTunes search (you can turn that off).
-- **Make it yours:** eight colour themes or your own colour, three sizes, how see-through it is, round or square corners, and an animated border (a glow that breathes with the music, a spinning colour, or a rainbow).
-- **A little dancer:** a dude with headphones, equaliser bars, the TeK logo, or your own picture, GIF or video. It moves while the music plays.
+- **Make it yours:** eight color themes or your own color, three sizes, how see-through it is, round or square corners, and an animated border (a glow that breathes with the music, a spinning color, or a rainbow).
+- **A little dancer:** a dude with headphones, equalizer bars, the TeK logo, or your own picture, GIF or video. It moves while the music plays.
 - **Help built in:** Settings > **How to use** shows every button and icon with one line on what it does.
 - **Pairs with NerdyTeK GoXLR:** if you also run the NerdyTeK GoXLR mixer panel, its small bar can sit right under this one and move with it. Each app works fine alone.
 - **Stays out of the way:** it can pop up when the song changes and hide when nothing is playing. Clicking it never takes the keyboard away from your game.
@@ -62,7 +62,7 @@ It never touches the game: it doesn't read it, inject anything into it or press 
 
 Open the settings and press **Report a problem**. It builds one block of text (app version, Windows version, your settings without the VLC password, and the last lines of the log; no Windows user name, no PC name). Nothing is sent by itself. Copy it and paste it into a new [issue](../../issues/new), with a line about what went wrong.
 
-## Licence
+## License
 
 © 2026 TeK (NerdyTeK). All rights reserved. Free to download, use and share as the original zip; not to be sold, or republished as someone else's, without permission. See [LICENSE.txt](LICENSE.txt).
 Apple Music, Spotify and VLC are the trademarks of their owners; this app is not made or endorsed by any of them.
