@@ -1,9 +1,24 @@
-NerdyTeK Music  v1.4                               made by TeK / NerdyTeK
+NerdyTeK Music  v1.9.0                             made by TeK / NerdyTeK
 ==========================================================================
 A small music bar that floats on top of World of Warcraft, so you never
 have to tab out. It drives the player you already use - Spotify, Apple
 Music (the PC app) or VLC - so your own playlists stay where they are.
 A little dude with headphones dances on it while your music plays.
+
+NEW IN 1.8
+  - Covers no longer get mixed up when you skip songs: the cover is read
+    again for a few seconds after a skip, so a late one still arrives.
+  - A volume button on the bar (where shuffle was): click it for a clean slider (or scroll on it) to change
+    the PLAYER's volume, click to mute. It is the same as the player's
+    slider in Windows' Volume Mixer: the game and every other app (the
+    GoXLR software, Discord...) are never touched. Full screen has a
+    volume slider too (Up / Down arrows).
+  - Shuffle and repeat are off the bar (the player does those). Gear >
+    "Show the shuffle and repeat buttons" brings them back.
+  - Full screen: hide the cover (just the song and the visuals), use your
+    dancer GIF or picture as the background, two speakers that bump with
+    the bass, a soft flash on big beats, and your dancer in the corner
+    bouncing to the beat. All in gear > Full screen.
 
 NEW IN 1.4
   - Covers from Apple Music show again (a mistake in 1.3 threw every one
@@ -41,7 +56,7 @@ IN WOW (AND OTHER GAMES)
   WoW: Game Menu > Options > Graphics > Display Mode: Windowed (Fullscreen).
 
 THE BAR
-  dancer | cover (your TeK logo when there is none) | player, song, artist | shuffle  prev  play  next  repeat | gear
+  dancer | cover (your TeK logo when there is none) | player, song, artist | volume  prev  play  next | gear
   and a thin line under it for how far into the song you are (hover it
   for the time). If the player never says how long the song is, the line
   stays faint and full and the tooltip shows the time so far.
@@ -72,7 +87,8 @@ FULL SCREEN WITH VISUALS
                  round the cover, how bright the background is
     Switches     caps on the bars, floating light, the cover beating
                  with the bass, turning the ring, the background
-                 drifting, the clock
+                 drifting, the clock, the cover on / off, your GIF as
+                 the background, speakers, beat flash, dancer corner
   After three seconds without the mouse moving, the buttons and the
   pointer fade away. It covers the screen the bar is on.
 
@@ -131,3 +147,16 @@ VLC
 IF SOMETHING IS WRONG
   Gear > "Open the log", and attach that file to a GitHub issue.
   (It is %APPDATA%\NerdyTeK\music.log ; settings are music.json there.)
+
+HELP INSIDE THE APP (1.9)
+  Settings > How to use shows every button and icon with one line on what it does.
+
+IF SOMETHING GOES WRONG (1.9)
+  Settings > Report a problem builds one block of text: the app version, your Windows version, your
+  settings (never the VLC password) and the last lines of the log. No Windows user name, no PC name.
+  Nothing is sent by itself: you copy it, or save it to your Desktop, and send it in.
+
+USING IT WITH NerdyTeK GoXLR (1.9)
+  Each app works on its own. If you also run NerdyTeK GoXLR, its small mixer bar can sit right under this
+  bar and move with it (that is a setting in NerdyTeK GoXLR). This app only writes where its bar is to
+  %APPDATA%\NerdyTeK\music.bar.json so the other one can follow.

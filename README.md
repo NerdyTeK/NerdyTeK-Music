@@ -14,13 +14,15 @@ It drives the music player you already use, so your playlists stay where they ar
 
 ## What it does
 
-- **The bar:** the album cover, the song and artist, play / pause, previous, next, shuffle and repeat, and a line showing how far into the song you are. Song names too long for the bar scroll along.
+- **The bar:** the album cover, the song and artist, play / pause, previous, next, a volume button with a small slider for the player's own volume, and a line showing how far into the song you are. (Shuffle and repeat buttons can be switched on in the settings.) Song names too long for the bar scroll along.
 - **Full screen with visuals:** the full screen button, `Ctrl+Alt+F`, a double-click on the cover or the TeK taskbar button fills the screen with the cover on a soft blurred copy of itself, the song and the time, and visuals that move with your music: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Pick the colours (yours, the cover's, rainbow), how lively, how smooth, how many bars, the glow, the brightness, floating light and more. `Esc` leaves it.
 - **Its own taskbar button:** a TeK button on the taskbar (no PowerShell window). Click it for the full screen.
 - **Hotkeys that work in the game:** `Ctrl+Alt+P` play / pause, `Ctrl+Alt+←/→` previous / next, `Ctrl+Alt+↑/↓` volume, `Ctrl+Alt+M` show or hide the bar, `Ctrl+Alt+F` full screen, `Ctrl+Alt+Shift+arrows` move it.
 - **Covers that always show:** when a player sends no cover or no song length, the bar can look them up in Apple's free iTunes search (you can turn that off).
 - **Make it yours:** eight colour themes or your own colour, three sizes, how see-through it is, round or square corners, and an animated border (a glow that breathes with the music, a spinning colour, or a rainbow).
 - **A little dancer:** a dude with headphones, equaliser bars, the TeK logo, or your own picture, GIF or video. It moves while the music plays.
+- **Help built in:** Settings > **How to use** shows every button and icon with one line on what it does.
+- **Pairs with NerdyTeK GoXLR:** if you also run the NerdyTeK GoXLR mixer panel, its small bar can sit right under this one and move with it. Each app works fine alone.
 - **Stays out of the way:** it can pop up when the song changes and hide when nothing is playing. Clicking it never takes the keyboard away from your game.
 
 ## Start it
@@ -46,11 +48,13 @@ Windows may warn about running a downloaded script. That's normal for any script
 - **The sound:** only while the full screen is open, it listens to what your PC is playing (the way a screen recorder does) to move the visuals. Nothing is recorded, saved or sent.
 - **Your keyboard:** only the hotkeys listed above, registered the normal Windows way. It does not read anything else you type.
 
+- **The player's volume:** the volume button and slider change only your music player's own volume, the same slider you'd find in Windows' Volume Mixer. No other program, device or Windows setting is changed.
+
 It never touches the game: it doesn't read it, inject anything into it or press anything in it.
 
 ## Found a problem?
 
-Right-click the bar, open the settings and press **Open the log**. Attach that file to a new [issue](../../issues).
+Open the settings and press **Report a problem**. It builds one block of text (app version, Windows version, your settings without the VLC password, and the last lines of the log; no Windows user name, no PC name). Nothing is sent by itself. Copy it and paste it into a new [issue](../../issues/new), with a line about what went wrong.
 
 ## Licence
 

@@ -1,5 +1,16 @@
 # What's new
 
+## 2026-12-03: NerdyTeK Music 1.9.0
+
+- A volume button and a small slider on the bar for the player's own volume (click the button to mute). Nothing else on your PC changes.
+- Settings > How to use: every button and icon explained.
+- Settings > Report a problem: builds a report you can copy into a GitHub issue. Nothing is sent by itself.
+- Full screen: hide the cover, use your own GIF or picture as the background, two speakers that bump with the bass, a soft flash on big beats, song name fades away when idle.
+- Full screen visuals start on the speakers your music is really playing on (no more 2 second wait).
+- Covers no longer get mixed up when you skip quickly.
+- The taskbar icon loads properly.
+- Can pair with NerdyTeK GoXLR: its small mixer bar sits right under this one.
+
 ## 2026-12-02: NerdyTeK Music 1.7
 
 - Full screen looks: bars, mirrored bars, a smooth wave, a ring round the cover, or calm. Colours: yours, the cover's own colour, rainbow, or fading to white.

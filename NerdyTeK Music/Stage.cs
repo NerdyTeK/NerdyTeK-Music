@@ -82,6 +82,7 @@ namespace NtStage {
         static volatile float heard = 0f;                // the loudest sample the capture read in the last second
         static volatile int gen = 0;
         static volatile bool run = false;
+        static string lastId = null;                     // the speakers the music was on last time
         static int rate = 48000;
         public static volatile string Mode = "off";      // loopback, meter, none, off
         public static volatile string Error = "";
@@ -183,7 +184,15 @@ namespace NtStage {
                     for (int i = 0; i < devs.Count; i++) if (devs[i].Id == did) cur = i;
                 }
                 if (devs.Count == 0) throw new Exception("no speakers or headphones found");
-                try { cap = Open(devs[cur], cur); Mode = "loopback"; }
+                // (1.8.7) start on the speakers that are playing right now (or the ones the music was on last
+                // time), not always the Windows default: waiting to notice the default was silent cost 2-3 seconds
+                {
+                    int bestS = -1; float bestPS = 0.02f;
+                    for (int i = 0; i < devs.Count; i++) { float p0 = MeterOf(devs[i]); if (p0 > bestPS) { bestPS = p0; bestS = i; } }
+                    if (bestS >= 0) cur = bestS;
+                    else if (lastId != null) { for (int i = 0; i < devs.Count; i++) if (devs[i].Id == lastId) cur = i; }
+                }
+                try { cap = Open(devs[cur], cur); Mode = "loopback"; lastId = devs[cur].Id; }
                 catch (Exception e) { Error = e.Message; cap = null; Mode = devs[cur].M != null ? "meter" : "none"; }
 
                 while (run && my == gen) {
@@ -225,14 +234,14 @@ namespace NtStage {
                         heard = heardNow; heardNow = 0f;
                         if (heard > 0.002f || peak > 0.01f) quietSince = ms;
                         // the music may be coming out of other speakers or headphones: find the loud ones
-                        if (ms - quietSince > 1500) {
+                        if (ms - quietSince > 900) {
                             if (ms - lastScan > 10000) { lastScan = ms; try { devs = Devices(new MMDeviceEnumerator2().Get()); } catch { } }
                             int best = -1; float bestP = 0.02f;
                             for (int i = 0; i < devs.Count; i++) { float p = MeterOf(devs[i]); if (p > bestP) { bestP = p; best = i; } }
                             int curIdx = cap != null ? cap.Index : -1;
                             if (best >= 0 && best != curIdx) {
                                 Close(cap); cap = null;
-                                try { cap = Open(devs[best], best); Mode = "loopback"; Error = ""; quietSince = ms; }
+                                try { cap = Open(devs[best], best); Mode = "loopback"; Error = ""; quietSince = ms; lastId = devs[best].Id; }
                                 catch (Exception e) { Error = e.Message; Mode = "meter"; }
                             }
                         }
@@ -359,6 +368,11 @@ namespace NtStage {
         public bool Caps = true, Dust = true, Beat = true, Spin = false;
         public bool Playing = true;
         public float Level = 0f;
+        // 1.8: more that moves with the music, set from the script (null = not shown): two speakers whose box and
+        // cone bump with the bass, a soft flash on big beats, and the dancer picture in the corner.
+        public ScaleTransform SpeakerL, SpeakerR, ConeL, ConeR, DancerPulse;
+        public UIElement Flash;
+        public bool Speakers = false, FlashOn = false;
 
         FrameworkElement prog; double progMax = 0, progPos = 0, progLen = 0, progAt = 0; bool progRun = false;
 
@@ -504,6 +518,16 @@ namespace NtStage {
             if (glowZoom != null) { double gz = 1.04 + 0.10 * Level * GlowAmount + 0.05 * beat; glowZoom.ScaleX = gz; glowZoom.ScaleY = gz; }
             if (pulse != null) { double z = Beat ? 1 + 0.02 * avgLow + 0.025 * beat : 1; pulse.ScaleX = z; pulse.ScaleY = z; }
             if (bg != null) bg.Opacity = Math.Min(1, Brightness + 0.12 * Level + 0.06 * beat);
+            if (Speakers) {
+                double box = 1 + 0.05 * avgLow * Lively + 0.07 * beat;
+                double cone = 1 + 0.16 * avgLow * Lively + 0.22 * beat;
+                if (SpeakerL != null) { SpeakerL.ScaleX = box; SpeakerL.ScaleY = box; }
+                if (SpeakerR != null) { SpeakerR.ScaleX = box; SpeakerR.ScaleY = box; }
+                if (ConeL != null) { ConeL.ScaleX = cone; ConeL.ScaleY = cone; }
+                if (ConeR != null) { ConeR.ScaleX = cone; ConeR.ScaleY = cone; }
+            }
+            if (Flash != null) Flash.Opacity = FlashOn ? 0.16 * beat * beat : 0.0;
+            if (DancerPulse != null) { double dz = 1 + 0.10 * beat + 0.04 * avgLow; DancerPulse.ScaleX = dz; DancerPulse.ScaleY = dz; }
 
             if (Style != laidStyle) { laidStyle = Style; laidOut = -1; Paint(); }
             bars.Visibility = (Style == 0 || Style == 1) ? Visibility.Visible : Visibility.Collapsed;
@@ -695,6 +719,151 @@ namespace NtStage {
             if (top < 200 && top > 0) { double k = 220.0 / top; c = Color.FromRgb((byte)Math.Min(255, c.R * k), (byte)Math.Min(255, c.G * k), (byte)Math.Min(255, c.B * k)); }
             if (top == 0) c = Colors.OrangeRed;
             return c;
+        }
+    }
+
+    // ---- the PLAYER's own volume (1.8.2: moved here from Volume.cs) ----------------------------------------
+    // Only the player's entry in Windows' Volume Mixer: never the master volume, a device, a driver or another app.
+    // IAudioSessionManager's two methods come first in the table, then IAudioSessionManager2's
+    [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionManager2 {
+        [PreserveSig] int GetAudioSessionControl(IntPtr sessionGuid, int flags, out IntPtr control);
+        [PreserveSig] int GetSimpleAudioVolume(IntPtr sessionGuid, int flags, out IntPtr volume);
+        [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator sessions);
+    }
+
+    [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionEnumerator {
+        [PreserveSig] int GetCount(out int count);
+        [PreserveSig] int GetSession(int index, out IAudioSessionControl2 session);
+    }
+
+    // IAudioSessionControl's nine methods, then IAudioSessionControl2's (only GetProcessId is used)
+    [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioSessionControl2 {
+        [PreserveSig] int GetState(out int state);
+        [PreserveSig] int GetDisplayName(out IntPtr name);
+        [PreserveSig] int SetDisplayName(IntPtr name, IntPtr context);
+        [PreserveSig] int GetIconPath(out IntPtr path);
+        [PreserveSig] int SetIconPath(IntPtr path, IntPtr context);
+        [PreserveSig] int GetGroupingParam(out Guid group);
+        [PreserveSig] int SetGroupingParam(IntPtr group, IntPtr context);
+        [PreserveSig] int RegisterAudioSessionNotification(IntPtr client);
+        [PreserveSig] int UnregisterAudioSessionNotification(IntPtr client);
+        [PreserveSig] int GetSessionIdentifier(out IntPtr id);
+        [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr id);
+        [PreserveSig] int GetProcessId(out uint pid);
+    }
+
+    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ISimpleAudioVolume {
+        [PreserveSig] int SetMasterVolume(float level, ref Guid context);
+        [PreserveSig] int GetMasterVolume(out float level);
+        [PreserveSig] int SetMute(int mute, ref Guid context);
+        [PreserveSig] int GetMute(out int mute);
+    }
+
+    public static class AppVolume {
+        public static string Error = "";
+        static Guid ctx = Guid.Empty;
+        static List<ISimpleAudioVolume> cache; static string cacheKey = ""; static int cacheAt = 0;
+
+        // every mixer entry (on every active output) whose process is one of these names, e.g. "AppleMusic"
+        static List<ISimpleAudioVolume> Find(string[] names) {
+            var found = new List<ISimpleAudioVolume>();
+            if (names == null || names.Length == 0) return found;
+            // (1.8.5) looking through every output and every program each time made the slider crawl:
+            // what was found is kept for a few seconds
+            string key = string.Join("|", names);
+            int now = Environment.TickCount;
+            if (cache != null && cache.Count > 0 && key == cacheKey && unchecked(now - cacheAt) < 4000) return cache;
+            IMMDeviceEnumerator en = null; IMMDeviceCollection all = null;
+            try {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
+                if (en.EnumAudioEndpoints(0, 1, out all) != 0 || all == null) return found;   // render, active
+                uint n; all.GetCount(out n);
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                for (uint i = 0; i < n; i++) {
+                    IMMDevice dev;
+                    if (all.Item(i, out dev) != 0 || dev == null) continue;
+                    object o;
+                    if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) continue;
+                    var mgr = (IAudioSessionManager2)o;
+                    IAudioSessionEnumerator sessions;
+                    if (mgr.GetSessionEnumerator(out sessions) != 0 || sessions == null) continue;
+                    int count; sessions.GetCount(out count);
+                    for (int s = 0; s < count; s++) {
+                        IAudioSessionControl2 ctl;
+                        if (sessions.GetSession(s, out ctl) != 0 || ctl == null) continue;
+                        uint pid; if (ctl.GetProcessId(out pid) != 0 || pid == 0) continue;
+                        string pname = "";
+                        try { pname = Process.GetProcessById((int)pid).ProcessName; } catch { continue; }
+                        foreach (var want in names) {
+                            // a name ending in * matches the start ("AMP*" = Apple's helper processes)
+                            bool hit = want.EndsWith("*")
+                                ? pname.StartsWith(want.TrimEnd('*'), StringComparison.OrdinalIgnoreCase)
+                                : string.Equals(pname, want, StringComparison.OrdinalIgnoreCase);
+                            if (hit) {
+                                var vol = ctl as ISimpleAudioVolume;
+                                if (vol != null) found.Add(vol);
+                                break;
+                            }
+                        }
+                    }
+                }
+                Error = "";
+            } catch (Exception ex) { Error = ex.Message; }
+            cache = found; cacheKey = key; cacheAt = now;
+            return found;
+        }
+
+        // for the log: every program that has a mixer entry right now
+        public static string List() {
+            var seen = new List<string>();
+            IMMDeviceEnumerator en = null; IMMDeviceCollection all = null;
+            try {
+                en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
+                if (en.EnumAudioEndpoints(0, 1, out all) != 0 || all == null) return "no outputs";
+                uint n; all.GetCount(out n);
+                Guid iid = typeof(IAudioSessionManager2).GUID;
+                for (uint i = 0; i < n; i++) {
+                    IMMDevice dev; if (all.Item(i, out dev) != 0 || dev == null) continue;
+                    object o; if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0 || o == null) continue;
+                    IAudioSessionEnumerator sessions;
+                    if (((IAudioSessionManager2)o).GetSessionEnumerator(out sessions) != 0 || sessions == null) continue;
+                    int count; sessions.GetCount(out count);
+                    for (int s = 0; s < count; s++) {
+                        IAudioSessionControl2 ctl; if (sessions.GetSession(s, out ctl) != 0 || ctl == null) continue;
+                        uint pid; ctl.GetProcessId(out pid);
+                        string pname = "pid " + pid;
+                        try { if (pid != 0) pname = Process.GetProcessById((int)pid).ProcessName; } catch { }
+                        if (!seen.Contains(pname)) seen.Add(pname);
+                    }
+                }
+            } catch (Exception ex) { return "error: " + ex.Message; }
+            return string.Join(", ", seen.ToArray());
+        }
+
+        // 0..1, or -1 when the player has no mixer entry right now
+        public static float Get(string[] names) {
+            foreach (var v in Find(names)) { float lv; if (v.GetMasterVolume(out lv) == 0) return lv; }
+            return -1f;
+        }
+        // how many mixer entries were set
+        public static int Set(string[] names, float level) {
+            level = Math.Max(0f, Math.Min(1f, level));
+            int done = 0;
+            foreach (var v in Find(names)) { if (v.SetMasterVolume(level, ref ctx) == 0) done++; }
+            return done;
+        }
+        public static int GetMute(string[] names) {
+            foreach (var v in Find(names)) { int m; if (v.GetMute(out m) == 0) return m != 0 ? 1 : 0; }
+            return -1;
+        }
+        public static int SetMute(string[] names, bool mute) {
+            int done = 0;
+            foreach (var v in Find(names)) { if (v.SetMute(mute ? 1 : 0, ref ctx) == 0) done++; }
+            return done;
         }
     }
 }
