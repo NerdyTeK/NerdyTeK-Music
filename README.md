@@ -12,6 +12,10 @@ It drives the music player you already use, so your playlists stay where they ar
 - **Spotify**
 - **VLC**, with a one-click setup button
 
+<p align="center"><img src="docs/img/bars.png" width="88%" alt="The Music bar, alone and with the other NerdyTeK bars linked under it"></p>
+
+<p align="center"><sub>Pictures are drawn with example names. Yours will show your own.</sub></p>
+
 ## What it does
 
 > **Want both apps?** NerdyTeK Music and NerdyTeK GoXLR come together in one download: [NerdyTeK Apps](https://github.com/NerdyTeK/NerdyTeK-Apps/releases/latest). Each works alone, and they link when both are running.
