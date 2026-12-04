@@ -3,6 +3,7 @@
 <h1 align="center">NerdyTeK Music</h1>
 
 <p align="center">▶ <a href="https://youtu.be/b1dP_FlbFqk"><b>Watch the 3-minute video of everything</b></a></p>
+<p align="center"><a href="https://youtube.com/shorts/zGj213O88WY">Watch the short</a></p>
 
 <p align="center">A small now-playing bar for Windows that floats on top of your game,<br>so you never have to tab out to skip a song.</p>
 
