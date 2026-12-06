@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.3'
+$Version = '1.9.4'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -59,13 +59,33 @@ $Defaults = [ordered]@{
     fsCaps = $true; fsDust = $true; fsBeat = $true; fsSpin = $false; fsClock = $true
     fsShowCover = $true; fsFadeText = $true; fsGifBg = $false; fsSpeakers = $false; fsFlash = $false; fsDancer = $false
 }
+# (1.9.4) Settings are written to a temp file first and then swapped in, so a crash or a full disk can never leave a
+# half-written music.json. Another NerdyTeK app may be reading it at that moment, so the swap is tried again.
+# Written as UTF-8, so a picture path with any letters in it comes back the same.
+function Write-SafeFile([string]$path, [string]$text) {
+    $tmp = "$path.tmp"
+    [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($true)))
+    for ($i = 0; $i -lt 10; $i++) {
+        try {
+            if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) } else { [IO.File]::Move($tmp, $path) }
+            return
+        } catch { if ($i -eq 9) { throw }; Start-Sleep -Milliseconds 30 }
+    }
+}
+# A settings file that cannot be read is kept as music.json.bad-<date> before anything else is saved, so your
+# settings are never lost to a damaged file: they can still be copied back by hand.
+function Keep-BadFile([string]$path) {
+    try { $bad = '{0}.bad-{1:yyyyMMdd-HHmmss}' -f $path, (Get-Date); Copy-Item -LiteralPath $path -Destination $bad; Log "kept the unreadable settings file as $bad" }
+    catch { Log "could not keep the unreadable settings file: $_" }
+}
 $Cfg = New-Object psobject
 foreach ($k in $Defaults.Keys) { $Cfg | Add-Member -NotePropertyName $k -NotePropertyValue $Defaults[$k] }
 if (Test-Path $CfgFile) {
     try {
         $saved = Get-Content $CfgFile -Raw | ConvertFrom-Json
+        if ($null -eq $saved -or $saved -isnot [System.Management.Automation.PSCustomObject]) { throw 'the file is empty or not settings' }
         foreach ($p in $saved.PSObject.Properties) { $Cfg | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force }
-    } catch { Log "settings could not be read: $_" }
+    } catch { Log "settings could not be read: $_"; Keep-BadFile $CfgFile }
 }
 if ([int]$(if ($Cfg.PSObject.Properties['cfgVersion']) { $Cfg.cfgVersion } else { 0 }) -lt 3) {
     $Cfg | Add-Member -NotePropertyName cfgVersion -NotePropertyValue 3 -Force
@@ -82,7 +102,20 @@ if ([int]$Cfg.cfgVersion -lt 5) {
     $Cfg.cfgVersion = 5
     $Cfg | Add-Member -NotePropertyName hotkeys -NotePropertyValue $false -Force
 }
-function Save-Cfg { try { $Cfg | ConvertTo-Json | Set-Content -Path $CfgFile } catch { Log "settings could not be saved: $_" } }
+function Save-Cfg {
+    if ($script:SaveTimer) { $script:SaveTimer.Stop() }
+    try { Write-SafeFile $CfgFile ($Cfg | ConvertTo-Json) } catch { Log "settings could not be saved: $_" }
+}
+# (1.9.4) a slider being dragged changes its value many times a second: save once, a moment after it stops moving
+$script:SaveTimer = $null
+function Save-CfgSoon {
+    if (-not $script:SaveTimer) {
+        $script:SaveTimer = New-Object System.Windows.Threading.DispatcherTimer
+        $script:SaveTimer.Interval = [TimeSpan]::FromMilliseconds(600)
+        $script:SaveTimer.Add_Tick({ Save-Cfg })
+    }
+    $script:SaveTimer.Stop(); $script:SaveTimer.Start()
+}
 
 # --- the bits of Windows that PowerShell cannot reach on its own -------------------------------------------
 Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition @'
@@ -1040,8 +1073,32 @@ function Place-At([string]$where) {
     }
     $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
 }
-if ($Cfg.x -lt 0 -or $Cfg.x -gt ($wa.Right - 40)) { $Win.Left = $wa.Left + ($wa.Width - 468) / 2 } else { $Win.Left = $Cfg.x }
-if ($Cfg.y -lt 0 -or $Cfg.y -gt ($wa.Bottom - 40)) { $Win.Top = 40 } else { $Win.Top = $Cfg.y }
+# (1.9.4) Every screen counts, not just the main one. A screen to the left of or above the main screen has negative
+# positions, and before 1.9.4 any negative spot was treated as off-screen, so a bar kept there jumped back to the main
+# screen at every start. Windows gives screens in pixels and WPF places windows in its own units: $k converts.
+function Get-WorkAreas {
+    $k = 1.0
+    try { $k = [System.Windows.SystemParameters]::PrimaryScreenWidth / [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width } catch { }
+    foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+        $r = $s.WorkingArea
+        [System.Windows.Rect]::new($r.X * $k, $r.Y * $k, $r.Width * $k, $r.Height * $k)
+    }
+}
+# the screen area that shows most of the bar's top strip (40 units tall, where you grab it), if at least a 40 by 40
+# piece of that strip is on it; nothing if the bar is on no screen. A bar across two screens counts.
+function Find-WorkArea([double]$x, [double]$y, [double]$w = 468) {
+    $best = $null; $most = 0
+    try {
+        $strip = [System.Windows.Rect]::new($x, $y, $w, 40)
+        foreach ($a in @(Get-WorkAreas)) {
+            $i = [System.Windows.Rect]::Intersect($strip, $a)
+            if (-not $i.IsEmpty -and $i.Width -ge 39.5 -and $i.Height -ge 39.5 -and $i.Width -gt $most) { $best = $a; $most = $i.Width }
+        }
+    } catch { Log "screens: $_" }
+    return $best
+}
+if (Find-WorkArea $Cfg.x $Cfg.y) { $Win.Left = $Cfg.x; $Win.Top = $Cfg.y }
+else { $Win.Left = $wa.Left + ($wa.Width - 468) / 2; $Win.Top = 40 }
 
 Apply-Theme
 Apply-Layout
@@ -2040,8 +2097,10 @@ function Sync-Stage {
 $script:HotTaken = @()
 # move the bar from the keyboard, without touching the mouse (handy in the game)
 function Nudge([int]$dx, [int]$dy) {
-    $Win.Left = [Math]::Max($wa.Left, [Math]::Min($wa.Right - 60, $Win.Left + $dx))
-    $Win.Top = [Math]::Max($wa.Top, [Math]::Min($wa.Bottom - 40, $Win.Top + $dy))
+    # (1.9.4) stays on the screen the bar is on now (it used to pull a bar on another screen onto the main one)
+    $a = Find-WorkArea $Win.Left $Win.Top ([Math]::Max(200, $Win.ActualWidth)); if (-not $a) { $a = $wa }
+    $Win.Left = [Math]::Max($a.Left, [Math]::Min($a.Right - 60, $Win.Left + $dx))
+    $Win.Top = [Math]::Max($a.Top, [Math]::Min($a.Bottom - 40, $Win.Top + $dy))
     $Cfg.x = [int]$Win.Left; $Cfg.y = [int]$Win.Top; Save-Cfg
 }
 $Hot = $null
@@ -2434,11 +2493,11 @@ function Show-Settings([string]$section = '') {
             $v = $script:S.Hex.Text.Trim()
             if ($v -eq '' -or $v -match '^#[0-9A-Fa-f]{6}$') { $Cfg.accent = $v; Save-Cfg; Apply-Theme; Paint-Settings }
         })
-        $S.BgAlpha.Add_ValueChanged({ $Cfg.bgAlpha = [Math]::Round($script:S.BgAlpha.Value, 2); Save-Cfg; $script:S.BgLabel.Text = Bg-Text; Apply-Theme })
+        $S.BgAlpha.Add_ValueChanged({ $Cfg.bgAlpha = [Math]::Round($script:S.BgAlpha.Value, 2); Save-CfgSoon; $script:S.BgLabel.Text = Bg-Text; Apply-Theme })
         $S.BorderFx.Add_SelectionChanged({ $Cfg.borderFx = @($BorderFxs.Keys)[$script:S.BorderFx.SelectedIndex]; Save-Cfg; Apply-Layout })
         $S.CornerBox.Add_SelectionChanged({ $Cfg.corners = @($Corners.Keys)[$script:S.CornerBox.SelectedIndex]; Save-Cfg; Apply-Layout })
         $S.Opacity.Add_ValueChanged({
-            $Cfg.idleOpacity = [Math]::Round($script:S.Opacity.Value, 2); Save-Cfg
+            $Cfg.idleOpacity = [Math]::Round($script:S.Opacity.Value, 2); Save-CfgSoon
             $script:S.OpacityLabel.Text = Opacity-Text
             $Win.Opacity = [double]$Cfg.idleOpacity
         })
@@ -2458,11 +2517,11 @@ function Show-Settings([string]$section = '') {
         $S.VlcSetup.Add_Click({ Setup-Vlc })
         $S.StageViz.Add_SelectionChanged({ $Cfg.fsViz = @($StageVizes.Keys)[$script:S.StageViz.SelectedIndex]; Save-Cfg; Apply-StageLook })
         $S.StageColor.Add_SelectionChanged({ $Cfg.fsColor = @($StageColors.Keys)[$script:S.StageColor.SelectedIndex]; Save-Cfg; Apply-StageLook })
-        $S.StageLively.Add_ValueChanged({ $Cfg.fsLively = [Math]::Round($script:S.StageLively.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
-        $S.StageSmooth.Add_ValueChanged({ $Cfg.fsSmooth = [Math]::Round($script:S.StageSmooth.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
-        $S.StageCount.Add_ValueChanged({ $Cfg.fsCount = [int]$script:S.StageCount.Value; Save-Cfg; Stage-Labels; Apply-StageLook })
-        $S.StageGlow.Add_ValueChanged({ $Cfg.fsGlow = [Math]::Round($script:S.StageGlow.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
-        $S.StageBright.Add_ValueChanged({ $Cfg.fsBright = [Math]::Round($script:S.StageBright.Value, 2); Save-Cfg; Stage-Labels; Apply-StageLook })
+        $S.StageLively.Add_ValueChanged({ $Cfg.fsLively = [Math]::Round($script:S.StageLively.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
+        $S.StageSmooth.Add_ValueChanged({ $Cfg.fsSmooth = [Math]::Round($script:S.StageSmooth.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
+        $S.StageCount.Add_ValueChanged({ $Cfg.fsCount = [int]$script:S.StageCount.Value; Save-CfgSoon; Stage-Labels; Apply-StageLook })
+        $S.StageGlow.Add_ValueChanged({ $Cfg.fsGlow = [Math]::Round($script:S.StageGlow.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
+        $S.StageBright.Add_ValueChanged({ $Cfg.fsBright = [Math]::Round($script:S.StageBright.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
         $S.StageReset.Add_Click({
             foreach ($k in @($Defaults.Keys | Where-Object { $_ -like 'fs*' })) { $Cfg.$k = $Defaults[$k] }
             Save-Cfg; Apply-StageLook

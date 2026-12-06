@@ -1,5 +1,13 @@
 # What's new
 
+## 2026-12-06: NerdyTeK Music 1.9.4
+
+- **Your settings can't be lost to a crash:** settings are saved to a temp file first and then swapped in. If the file is ever damaged, it's kept as a copy instead of being overwritten, so nothing is lost.
+- **Remembers a bar on your left screen:** a bar on a screen to the left of (or above) your main screen used to jump back to the main screen every time Music started. It now stays where you put it.
+- Sliders in Settings save once you let go, instead of many times a second while you drag.
+- Settings are saved as UTF-8, so a picture path with any letters in it comes back the same.
+- Your settings are kept.
+
 ## 2026-12-03: NerdyTeK Music 1.9.3
 
 - Every label, tooltip and message now uses American spelling.
