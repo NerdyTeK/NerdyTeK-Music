@@ -352,6 +352,8 @@ namespace NtStage {
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Random rnd = new Random(11);
         double lastW = -1, lastH = -1, lastT = 0, turn = 0;
+        // (1.9.5) how smooth it really is, for the log: frames drawn, frames that came more than 50 ms late, the worst gap
+        public int Frames, Slow; public double Worst;
         int laidOut = -1, laidStyle = -1;
         bool on = false;
         float beat = 0f, avgLowSlow = 0f, wake = 0f;
@@ -470,6 +472,7 @@ namespace NtStage {
 
         void Frame() {
             double t = clock.Elapsed.TotalSeconds;
+            if (lastT > 0) { double gap = t - lastT; Frames++; if (gap > 0.05) Slow++; if (gap > Worst) Worst = gap; }
             double dt = Math.Max(0.001, Math.Min(0.1, t - lastT)); lastT = t;
             int n = Math.Max(8, Math.Min(MAXB, BarCount));
             if (Style == 2) n = Math.Min(n, 64);
@@ -767,6 +770,10 @@ namespace NtStage {
         public static string Error = "";
         static Guid ctx = Guid.Empty;
         static List<ISimpleAudioVolume> cache; static string cacheKey = ""; static int cacheAt = 0;
+        // (1.9.5) a program's name, looked up once and remembered. Asking Windows for it means reading the whole
+        // process list, and doing that for every mixer entry every 4 seconds froze the window for about a quarter
+        // of a second each time (the full screen showed it as a little stutter).
+        static Dictionary<uint, string> pidNames = new Dictionary<uint, string>();
 
         // every mixer entry (on every active output) whose process is one of these names, e.g. "AppleMusic"
         static List<ISimpleAudioVolume> Find(string[] names) {
@@ -778,6 +785,7 @@ namespace NtStage {
             int now = Environment.TickCount;
             if (cache != null && cache.Count > 0 && key == cacheKey && unchecked(now - cacheAt) < 4000) return cache;
             IMMDeviceEnumerator en = null; IMMDeviceCollection all = null;
+            var seenPids = new Dictionary<uint, bool>();
             try {
                 en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo();
                 if (en.EnumAudioEndpoints(0, 1, out all) != 0 || all == null) return found;   // render, active
@@ -796,8 +804,12 @@ namespace NtStage {
                         IAudioSessionControl2 ctl;
                         if (sessions.GetSession(s, out ctl) != 0 || ctl == null) continue;
                         uint pid; if (ctl.GetProcessId(out pid) != 0 || pid == 0) continue;
-                        string pname = "";
-                        try { pname = Process.GetProcessById((int)pid).ProcessName; } catch { continue; }
+                        seenPids[pid] = true;
+                        string pname;
+                        if (!pidNames.TryGetValue(pid, out pname)) {
+                            try { pname = Process.GetProcessById((int)pid).ProcessName; } catch { continue; }
+                            pidNames[pid] = pname;
+                        }
                         foreach (var want in names) {
                             // a name ending in * matches the start ("AMP*" = Apple's helper processes)
                             bool hit = want.EndsWith("*")
@@ -811,6 +823,10 @@ namespace NtStage {
                         }
                     }
                 }
+                // forget programs that have gone, so a new program that gets an old number is looked up again
+                var gone = new List<uint>();
+                foreach (uint k in pidNames.Keys) { if (!seenPids.ContainsKey(k)) gone.Add(k); }
+                foreach (uint k in gone) pidNames.Remove(k);
                 Error = "";
             } catch (Exception ex) { Error = ex.Message; }
             cache = found; cacheKey = key; cacheAt = now;

@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.4'
+$Version = '1.9.5'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -46,6 +46,9 @@ try { $gotMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexExce
 if (-not $gotMutex) { Log 'already running - this copy exits'; exit }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Xaml, System.Windows.Forms, System.Drawing
+# (1.9.5) every animation here draws at most 30 times a second instead of WPF's 60: it looks the same and the bar
+# costs the graphics card about half as much. It has to be set before the first animation exists.
+try { [System.Windows.Media.Animation.Timeline]::DesiredFrameRateProperty.OverrideMetadata([System.Windows.Media.Animation.Timeline], (New-Object System.Windows.FrameworkPropertyMetadata ([object][int]30))) } catch { }
 
 # --- settings --------------------------------------------------------------------------------------------
 $Defaults = [ordered]@{
@@ -124,6 +127,11 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 public static class NtWin {
+    // (perf) hand back to Windows the memory this app is holding but not using. Windows does the same by itself
+    // when a game needs memory; this just does it before anyone has to ask.
+    [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    public static void Trim() { try { EmptyWorkingSet(GetCurrentProcess()); } catch { } }
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
@@ -1544,11 +1552,30 @@ function Publish-Bar([bool]$closing = $false) {
 
 # (1.9.2) the moment the bar moves, say where it is: bars linked under it then move with it instead of trailing
 $Win.Add_LocationChanged({ Publish-Bar })
+# (perf) the app needs about 70-100 MB to run, but .NET keeps every bit of memory it has ever touched until it is
+# asked to tidy up, so it used to sit at 280-400 MB. 20 s after it starts, and then every 2 minutes when it has
+# grown past 150 MB again: tidy up and hand back what is not in use. Never while a mouse button is down.
+$script:MemAt = (Get-Date).AddSeconds(20); $script:MemFirst = $true
+function Free-Memory {
+    if ((Get-Date) -lt $script:MemAt) { return }
+    $script:MemAt = (Get-Date).AddMinutes(2)
+    if ([Windows.Input.Mouse]::LeftButton -eq 'Pressed') { $script:MemAt = (Get-Date).AddSeconds(10); return }
+    # never while the full screen is up: a clean-up there can show as a tiny hitch in the visuals
+    if ($script:StageWin) { $script:MemAt = (Get-Date).AddSeconds(30); return }
+    try {
+        if (-not $script:MemFirst -and [Diagnostics.Process]::GetCurrentProcess().WorkingSet64 -lt 150MB) { return }
+        $script:MemFirst = $false
+        [Runtime.GCSettings]::LargeObjectHeapCompactionMode = 'CompactOnce'
+        [GC]::Collect()
+        [NtWin]::Trim()
+    } catch { }
+}
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(100)
 $timer.Add_Tick({
     try { Draw-Progress } catch { }
     Publish-Bar
+    Free-Memory
     # the volume button's picture and the little slider follow the real level: after a change, and every 2 s
     # (someone may turn the player up in the player itself)
     $script:VolTick = ($script:VolTick + 1) % 20
@@ -2080,9 +2107,17 @@ function Sync-Stage {
         }
     }
     if ($script:Viz) { $script:Viz.Playing = [bool]$script:Playing }
+    # (1.9.5) every 30 s in full screen: how smooth the visuals were, and how many big memory clean-ups .NET did
+    if ([string]$script:StageLogged -eq 'twice' -and $script:Viz -and ([Environment]::TickCount - $script:StagePerfAt) -gt 30000) {
+        $v = $script:Viz; $g2 = [GC]::CollectionCount(2)
+        Log ("full screen, last 30 s: {0} frames, {1} more than 50 ms late (worst {2} ms), {3} big memory clean-ups" -f $v.Frames, $v.Slow, [int]($v.Worst * 1000), ($g2 - $script:StageG2))
+        $script:StagePerfAt = [Environment]::TickCount; $script:StageG2 = $g2; $v.Frames = 0; $v.Slow = 0; $v.Worst = 0
+    }
     if ($script:StageLogged -eq $true -and $script:StageOk -and ([Environment]::TickCount - $script:StageOpened) -gt 12000) {
         $script:StageLogged = 'twice'
         Log ("full screen, 12 s in: sound reader = " + [NtStage.Audio]::Mode + '; ' + [NtStage.Audio]::Info)
+        $script:StagePerfAt = [Environment]::TickCount; $script:StageG2 = [GC]::CollectionCount(2)
+        if ($script:Viz) { $script:Viz.Frames = 0; $script:Viz.Slow = 0; $script:Viz.Worst = 0 }
     }
     if (-not $script:StageLogged -and ([Environment]::TickCount - $script:StageOpened) -gt 2500) {
         $script:StageLogged = $true

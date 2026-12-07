@@ -1,5 +1,11 @@
 # What's new
 
+## 2026-12-07: NerdyTeK Music 1.9.5
+
+- Full screen no longer freezes for a moment every few seconds (the app looked up program names over and over; now it remembers them)
+- Uses about a third of the memory it did (it now hands back memory it is not using)
+- The bar's animations draw 30 times a second: same look, much less work for the graphics card
+
 ## 2026-12-06: NerdyTeK Music 1.9.4
 
 - **Your settings can't be lost to a crash:** settings are saved to a temp file first and then swapped in. If the file is ever damaged, it's kept as a copy instead of being overwritten, so nothing is lost.
