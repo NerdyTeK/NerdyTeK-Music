@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.5'
+$Version = '1.9.7'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -61,6 +61,7 @@ $Defaults = [ordered]@{
     fsViz = 'bars'; fsDrift = $true; fsColor = 'theme'; fsLively = 1.0; fsSmooth = 0.6; fsCount = 64; fsGlow = 1.0; fsBright = 0.55
     fsCaps = $true; fsDust = $true; fsBeat = $true; fsSpin = $false; fsClock = $true
     fsShowCover = $true; fsFadeText = $true; fsGifBg = $false; fsSpeakers = $false; fsFlash = $false; fsDancer = $false
+    fsNotes = $true; fsCoverAs = 'cover'      # (1.9.7) notes out of the speakers; the cover as a picture or on a record player
 }
 # (1.9.4) Settings are written to a temp file first and then swapped in, so a crash or a full disk can never leave a
 # half-written music.json. Another NerdyTeK app may be reading it at that moment, so the swap is tried again.
@@ -131,6 +132,14 @@ public static class NtWin {
     // when a game needs memory; this just does it before anyone has to ask.
     [DllImport("psapi.dll")] static extern bool EmptyWorkingSet(IntPtr h);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    // (1.9.6) Windows slows down programs you are not looking at, which made the full screen stutter while a game was in
+    // front. This asks for normal speed for this app only; nothing else on the PC changes.
+    [StructLayout(LayoutKind.Sequential)] struct Throttle { public uint Version, Control, State; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr h, int what, ref Throttle t, int size);
+    public static bool FullSpeed() {
+        try { var t = new Throttle(); t.Version = 1; t.Control = 1; t.State = 0; return SetProcessInformation(GetCurrentProcess(), 4, ref t, Marshal.SizeOf(typeof(Throttle))); }
+        catch { return false; }
+    }
     public static void Trim() { try { EmptyWorkingSet(GetCurrentProcess()); } catch { } }
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
@@ -163,6 +172,7 @@ public class NtHotkeys : NativeWindow, IDisposable {
 '@
 
 try { $null = [NtWin]::SetCurrentProcessExplicitAppUserModelID('NerdyTeK.Music') } catch { }
+if (-not [NtWin]::FullSpeed()) { Log 'could not opt out of background slow-down (the app still works)' }
 
 # --- full screen visuals: the sound reader and the drawing are C# (Stage.cs, next to this file) -------------
 # Compiled here, so there is nothing extra to install. If it cannot be compiled the full screen still works,
@@ -237,6 +247,7 @@ $Sizes = [ordered]@{ small = 0.85; normal = 1.0; large = 1.25 }
 $Dancers = [ordered]@{ dude = 'The little dude'; bars = 'Dancing bars'; tek = 'My TeK logo (animated)'; mine = 'My own picture, GIF or video'; none = 'Nobody' }
 $Corners = [ordered]@{ round = 18; soft = 10; square = 3 }
 $StageVizes = [ordered]@{ bars = 'Bars along the bottom'; mirror = 'Mirrored bars (low notes in the middle)'; wave = 'A smooth wave'; ring = 'A ring round the cover'; calm = 'Calm (only the glow and the light move)' }
+$StageCovers = [ordered]@{ cover = 'The cover'; vinyl = 'A record player (the cover is the label)' }
 $StageColors = [ordered]@{ theme = 'My color (the theme)'; cover = 'The color of the cover'; rainbow = 'Rainbow'; white = 'My color fading to white' }
 $BorderFxs = [ordered]@{ none = 'Off'; glow = 'Glow (pulses while music plays)'; spin = 'Spinning color'; rainbow = 'Rainbow' }
 $Swatches = [ordered]@{ '' = 'Theme'; '#FF4D4D' = 'Red'; '#FF8A1F' = 'Orange'; '#FFD12E' = 'Gold'; '#5BE05B' = 'Green'; '#3FD6E0' = 'Cyan'; '#5B9BFF' = 'Blue'; '#B37DFF' = 'Purple'; '#FF6FB5' = 'Pink'; '#F2F2F2' = 'White' }
@@ -1105,7 +1116,8 @@ function Find-WorkArea([double]$x, [double]$y, [double]$w = 468) {
     } catch { Log "screens: $_" }
     return $best
 }
-if (Find-WorkArea $Cfg.x $Cfg.y) { $Win.Left = $Cfg.x; $Win.Top = $Cfg.y }
+# (1.9.7) -1,40 is what it starts with, not a place you chose: that means the top middle
+if (-not ([int]$Cfg.x -eq -1 -and [int]$Cfg.y -eq 40) -and (Find-WorkArea $Cfg.x $Cfg.y)) { $Win.Left = $Cfg.x; $Win.Top = $Cfg.y }
 else { $Win.Left = $wa.Left + ($wa.Width - 468) / 2; $Win.Top = 40 }
 
 Apply-Theme
@@ -1560,8 +1572,8 @@ function Free-Memory {
     if ((Get-Date) -lt $script:MemAt) { return }
     $script:MemAt = (Get-Date).AddMinutes(2)
     if ([Windows.Input.Mouse]::LeftButton -eq 'Pressed') { $script:MemAt = (Get-Date).AddSeconds(10); return }
-    # never while the full screen is up: a clean-up there can show as a tiny hitch in the visuals
-    if ($script:StageWin) { $script:MemAt = (Get-Date).AddSeconds(30); return }
+    # (1.9.6) full screen too, between two frames. The gentle kind there: .NET tidies up on the side while the visuals go on.
+    if ($script:StageWin) { try { [GC]::Collect(2, [GCCollectionMode]::Forced, $false) } catch { }; return }
     try {
         if (-not $script:MemFirst -and [Diagnostics.Process]::GetCurrentProcess().WorkingSet64 -lt 150MB) { return }
         $script:MemFirst = $false
@@ -1625,6 +1637,8 @@ $timer.Add_Tick({
   </Window.Resources>
   <Grid x:Name="Root" ClipToBounds="True" Background="Black">
     <Grid x:Name="BgHost" Opacity="0.55" RenderTransformOrigin="0.5,0.5" IsHitTestVisible="False" RenderOptions.BitmapScalingMode="HighQuality">
+      <!-- (1.9.6) it is a blurred picture: a quarter-size copy, kept, looks the same while it drifts -->
+      <Grid.CacheMode><BitmapCache RenderAtScale="0.25"/></Grid.CacheMode>
       <Grid.RenderTransform>
         <TransformGroup>
           <ScaleTransform x:Name="BgZoom" ScaleX="1.25" ScaleY="1.25"/>
@@ -1677,18 +1691,70 @@ $timer.Add_Tick({
         <Ellipse x:Name="ConeRCap" Width="38" Height="38" Fill="#FF4D4D" Opacity="0.85"/>
       </Grid>
     </Grid>
+    <Canvas x:Name="NoteCanvas" IsHitTestVisible="False"/>
     <StackPanel x:Name="Center" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,0,0,70">
       <Grid x:Name="CoverWrap" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
         <Grid.RenderTransform><ScaleTransform x:Name="CoverIn" ScaleX="1" ScaleY="1"/></Grid.RenderTransform>
-        <Border x:Name="GlowBox" Width="420" Height="420" CornerRadius="40" Background="#FF4D4D" Opacity="0.4" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" IsHitTestVisible="False">
-          <Border.Effect><BlurEffect Radius="90" RenderingBias="Performance"/></Border.Effect>
-          <Border.CacheMode><BitmapCache RenderAtScale="0.5"/></Border.CacheMode>
-          <Border.RenderTransform><ScaleTransform x:Name="GlowZoom" ScaleX="1.05" ScaleY="1.05"/></Border.RenderTransform>
-        </Border>
+        <!-- (1.9.6) the glow is blurred once and that picture is kept. With the blur on the same element that pulses, it was
+             blurred again in every frame. -->
+        <Grid x:Name="GlowBox" Width="420" Height="420" Opacity="0.4" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center" IsHitTestVisible="False">
+          <Grid.CacheMode><BitmapCache RenderAtScale="0.5"/></Grid.CacheMode>
+          <Grid.RenderTransform><ScaleTransform x:Name="GlowZoom" ScaleX="1.05" ScaleY="1.05"/></Grid.RenderTransform>
+          <Border x:Name="GlowFill" CornerRadius="40" Background="#FF4D4D">
+            <Border.Effect><BlurEffect Radius="90" RenderingBias="Performance"/></Border.Effect>
+          </Border>
+        </Grid>
         <Border x:Name="CoverBox" Width="420" Height="420" CornerRadius="22" Background="#22FFFFFF" RenderTransformOrigin="0.5,0.5" HorizontalAlignment="Center">
           <Border.RenderTransform><ScaleTransform x:Name="CoverPulse" ScaleX="1" ScaleY="1"/></Border.RenderTransform>
           <Image x:Name="NoArtLogo" Width="160" Height="160" Opacity="0.85"/>
         </Border>
+        <!-- (1.9.7) the record player. The turning part is kept as a finished picture, so turning it costs next to nothing. -->
+        <Viewbox x:Name="Vinyl" Width="420" Height="420" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5" Visibility="Collapsed" IsHitTestVisible="False">
+          <Grid Width="420" Height="420">
+            <Border CornerRadius="22" BorderBrush="#40FFFFFF" BorderThickness="2">
+              <Border.Background>
+                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                  <GradientStop Color="#FF2E2C36" Offset="0"/><GradientStop Color="#FF17161C" Offset="1"/>
+                </LinearGradientBrush>
+              </Border.Background>
+            </Border>
+            <Ellipse Width="362" Height="362" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="9,29,0,0" Fill="#FF0C0C10" Stroke="#FF55535F" StrokeThickness="3"/>
+            <Grid Width="348" Height="348" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="16,36,0,0" RenderTransformOrigin="0.5,0.5">
+              <Grid.CacheMode><BitmapCache RenderAtScale="1.5"/></Grid.CacheMode>
+              <Grid.RenderTransform><RotateTransform x:Name="VinylTurn" Angle="0"/></Grid.RenderTransform>
+              <Ellipse Fill="#FF08080A"/>
+              <Ellipse Margin="8" Stroke="#1EFFFFFF" StrokeThickness="1"/>
+              <Ellipse Margin="15" Stroke="#12FFFFFF" StrokeThickness="2"/>
+              <Ellipse Margin="23" Stroke="#1CFFFFFF" StrokeThickness="1"/>
+              <Ellipse Margin="31" Stroke="#12FFFFFF" StrokeThickness="2"/>
+              <Ellipse Margin="39" Stroke="#1CFFFFFF" StrokeThickness="1"/>
+              <Ellipse Margin="47" Stroke="#12FFFFFF" StrokeThickness="2"/>
+              <Ellipse Margin="55" Stroke="#24FFFFFF" StrokeThickness="1"/>
+              <Ellipse Margin="63" Stroke="#12FFFFFF" StrokeThickness="2"/>
+              <Ellipse Margin="71" Stroke="#1CFFFFFF" StrokeThickness="1"/>
+              <Ellipse Margin="79" Stroke="#12FFFFFF" StrokeThickness="2"/>
+              <Ellipse x:Name="VinylLabel" Width="156" Height="156" Fill="#FF2C2C36" Stroke="#66000000" StrokeThickness="3"/>
+            </Grid>
+            <!-- the light on the record stays still while it turns -->
+            <Ellipse Width="348" Height="348" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="16,36,0,0">
+              <Ellipse.Fill>
+                <LinearGradientBrush StartPoint="0,0.15" EndPoint="1,0.85">
+                  <GradientStop Color="#00FFFFFF" Offset="0.30"/><GradientStop Color="#24FFFFFF" Offset="0.47"/>
+                  <GradientStop Color="#24FFFFFF" Offset="0.53"/><GradientStop Color="#00FFFFFF" Offset="0.70"/>
+                </LinearGradientBrush>
+              </Ellipse.Fill>
+            </Ellipse>
+            <Ellipse Width="12" Height="12" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="184,204,0,0" Fill="#FFD8D8DE" Stroke="#FF000000" StrokeThickness="1"/>
+            <Ellipse Width="50" Height="50" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="347,55,0,0" Fill="#FF26252D" Stroke="#FF55535F" StrokeThickness="2"/>
+            <Canvas HorizontalAlignment="Left" VerticalAlignment="Top" Width="0" Height="0" Margin="372,80,0,0">
+              <Canvas.RenderTransform><RotateTransform x:Name="VinylArm" Angle="-4"/></Canvas.RenderTransform>
+              <Rectangle Canvas.Left="-9" Canvas.Top="-38" Width="18" Height="24" RadiusX="4" RadiusY="4" Fill="#FF8C8A96"/>
+              <Rectangle Canvas.Left="-3" Canvas.Top="-18" Width="6" Height="200" RadiusX="3" RadiusY="3" Fill="#FFC9C8D0"/>
+              <Rectangle x:Name="VinylHead" Canvas.Left="-8" Canvas.Top="176" Width="16" Height="32" RadiusX="4" RadiusY="4" Fill="#FF4D4D"/>
+              <Ellipse Canvas.Left="-10" Canvas.Top="-10" Width="20" Height="20" Fill="#FFE4E3EA" Stroke="#FF55535F" StrokeThickness="2"/>
+            </Canvas>
+          </Grid>
+        </Viewbox>
       </Grid>
       <StackPanel x:Name="SongText">
       <StackPanel.RenderTransform><TranslateTransform x:Name="SongShift"/></StackPanel.RenderTransform>
@@ -1776,6 +1842,11 @@ function Apply-StageLook {
     $St.CoverWrap.Visibility = $(if ($Cfg.fsShowCover) { 'Visible' } else { 'Hidden' })
     $sp = $(if ($Cfg.fsSpeakers -and $v) { 'Visible' } else { 'Collapsed' })
     $St.SpkL.Visibility = $sp; $St.SpkR.Visibility = $sp
+    # (1.9.7) the record player stands in for the cover (which keeps its place, so the ring stays round it)
+    $vinyl = ([string]$Cfg.fsCoverAs -eq 'vinyl')
+    $St.Vinyl.Visibility = $(if ($vinyl) { 'Visible' } else { 'Collapsed' })
+    $St.CoverBox.Visibility = $(if ($vinyl) { 'Hidden' } else { 'Visible' })
+    if ($v) { $v.Vinyl = [bool]($vinyl -and $Cfg.fsShowCover); $v.Notes = [bool]$Cfg.fsNotes }
     if ($v) { $v.Speakers = [bool]$Cfg.fsSpeakers; $v.FlashOn = [bool]$Cfg.fsFlash }
     Stage-Media
     Paint-Stage
@@ -1793,9 +1864,10 @@ function Paint-Stage {
     if ($script:St.ConeLRim) {
         $lb = New-Object System.Windows.Media.SolidColorBrush $lead
         $script:St.ConeLRim.Stroke = $lb; $script:St.ConeRRim.Stroke = $lb; $script:St.ConeLCap.Fill = $lb; $script:St.ConeRCap.Fill = $lb
+        $script:St.VinylHead.Fill = $lb
     }
     if ($script:Viz) { $script:Viz.SetColors($c, $cc) }
-    else { $script:St.GlowBox.Background = New-Object System.Windows.Media.SolidColorBrush $lead }
+    else { $script:St.GlowFill.Background = New-Object System.Windows.Media.SolidColorBrush $lead }
 }
 
 # the blurred cover behind everything drifts and breathes, very slowly
@@ -1835,9 +1907,11 @@ function Stage-Art($art) {
         $br.Stretch = 'UniformToFill'
         $br.Freeze()
         $St.CoverBox.Background = $br
+        $St.VinylLabel.Fill = $br
         $St.NoArtLogo.Visibility = 'Collapsed'
     } else {
         $St.CoverBox.Background = Brush '#22FFFFFF'
+        $St.VinylLabel.Fill = $(if ($script:LogoImg) { New-Object System.Windows.Media.ImageBrush $script:LogoImg } else { Brush '#FF2C2C36' })
         $St.NoArtLogo.Visibility = 'Visible'
     }
     # the cover's own color (for "the color of the cover"), and a soft blurred copy for the background, made
@@ -1911,11 +1985,11 @@ function Open-Stage {
         $script:St = @{}
         Finish-StageFade
         foreach ($n in 'Root', 'BgHost', 'BgArtA', 'BgArtB', 'BgZoom', 'BgShift', 'DustCanvas', 'BarsCanvas', 'WaveCanvas', 'RingCanvas', 'CoverWrap', 'CoverIn',
-                       'CoverBox', 'GlowBox', 'GlowZoom', 'CoverPulse', 'SGear', 'NoArtLogo', 'SongText', 'SongShift', 'SPlayZoom',
+                       'CoverBox', 'GlowBox', 'GlowFill', 'GlowZoom', 'CoverPulse', 'SGear', 'NoArtLogo', 'SongText', 'SongShift', 'SPlayZoom',
                        'STitle', 'SArtist', 'SProgRow', 'SProg', 'SPos', 'SLen', 'SControls', 'SPrev', 'SPlay', 'SNext', 'SHeader',
                        'SLogo', 'SSource', 'STopRight', 'SClock', 'SClose', 'SHint',
                        'BgGif', 'SpkL', 'SpkR', 'SpkLZoom', 'SpkRZoom', 'ConeLZoom', 'ConeRZoom', 'ConeLRim', 'ConeRRim', 'ConeLCap', 'ConeRCap',
-                       'SDancer', 'SDancerZoom', 'BeatFlash', 'SVol') {
+                       'SDancer', 'SDancerZoom', 'BeatFlash', 'SVol', 'NoteCanvas', 'Vinyl', 'VinylTurn', 'VinylArm', 'VinylLabel', 'VinylHead') {
             $script:St[$n] = $sw.FindName($n)
         }
         $St = $script:St
@@ -1933,6 +2007,7 @@ function Open-Stage {
         $side = [Math]::Max(220, [Math]::Min(560, [Math]::Min($sw.Height * 0.42, $sw.Width * 0.32)))
         $St.CoverBox.Width = $side; $St.CoverBox.Height = $side
         $St.GlowBox.Width = $side; $St.GlowBox.Height = $side
+        $St.Vinyl.Width = $side; $St.Vinyl.Height = $side; $St.Vinyl.RenderTransform = $St.CoverPulse
         $St.WaveCanvas.Height = [Math]::Max(120, $sw.Height * 0.26)
         $St.STitle.FontSize = [Math]::Max(24, $side / 10.5)
         $St.SArtist.FontSize = [Math]::Max(15, $side / 19)
@@ -1977,6 +2052,8 @@ function Open-Stage {
                 $script:Viz.AttachProgress($St.SProg, [double]$St.SProgRow.Width)
                 $script:Viz.SpeakerL = $St.SpkLZoom; $script:Viz.SpeakerR = $St.SpkRZoom
                 $script:Viz.ConeL = $St.ConeLZoom; $script:Viz.ConeR = $St.ConeRZoom
+                $script:Viz.AttachNotes($St.NoteCanvas, $St.SpkL, $St.SpkR)
+                $script:Viz.Record = $St.VinylTurn; $script:Viz.Arm = $St.VinylArm
                 $script:Viz.Flash = $St.BeatFlash; $script:Viz.DancerPulse = $St.SDancerZoom
                 $script:Viz.Start()
             } catch { Log "full screen visuals: $_"; $script:Viz = $null }
@@ -2305,9 +2382,12 @@ function Set-Autostart([bool]$on) {
       <CheckBox x:Name="StageDrift" Content="Let the blurred cover behind it drift slowly"/>
       <CheckBox x:Name="StageClock" Content="Show the clock"/>
       <CheckBox x:Name="StageShowCover" Content="Show the cover (off: just the song, its name and the visuals)"/>
+      <TextBlock Text="Show the cover as" Foreground="#B8ADA3" FontSize="12"/>
+      <ComboBox x:Name="StageCoverAs"/>
       <CheckBox x:Name="StageFadeText" Content="Fade the song name and time away when the mouse is still (back on a new song)"/>
       <CheckBox x:Name="StageGifBg" Content="Use my dancer GIF or picture as the background (Dancer: My own file)"/>
       <CheckBox x:Name="StageSpeakers" Content="Two speakers that bump with the bass"/>
+      <CheckBox x:Name="StageNotes" Content="Musical notes float out of the speakers"/>
       <CheckBox x:Name="StageFlash" Content="A soft flash on the big beats"/>
       <CheckBox x:Name="StageDancer" Content="My dancer GIF or picture in the corner, bouncing to the beat"/>
       <Button x:Name="StageReset" Content="Full screen looks back to default" HorizontalAlignment="Left" Margin="0,4,0,0"/>
@@ -2361,7 +2441,7 @@ $script:Bind = @{ ShowCover = 'showCover'; ShowProgress = 'showProgress'; ShowSh
                   HideWhenIdle = 'hideWhenIdle'; Locked = 'locked'; Border = 'border'; ShowArtist = 'showArtist'
                   ScrollTitle = 'scrollTitle'; Animations = 'animations'; LookupCovers = 'lookupCovers'; StageDrift = 'fsDrift'
                   StageCaps = 'fsCaps'; StageDust = 'fsDust'; StageBeat = 'fsBeat'; StageSpin = 'fsSpin'; StageClock = 'fsClock'
-                  StageShowCover = 'fsShowCover'; StageFadeText = 'fsFadeText'; StageGifBg = 'fsGifBg'; StageSpeakers = 'fsSpeakers'; StageFlash = 'fsFlash'; StageDancer = 'fsDancer' }
+                  StageShowCover = 'fsShowCover'; StageFadeText = 'fsFadeText'; StageGifBg = 'fsGifBg'; StageSpeakers = 'fsSpeakers'; StageNotes = 'fsNotes'; StageFlash = 'fsFlash'; StageDancer = 'fsDancer' }
 function Bg-Text { 'How solid the background is: {0:P0}' -f [double]$Cfg.bgAlpha }
 function File-Text { if ($Cfg.dancerFile) { [IO.Path]::GetFileName([string]$Cfg.dancerFile) } else { 'nothing chosen yet' } }
 
@@ -2459,7 +2539,7 @@ function Show-Settings([string]$section = '') {
                        'H7', 'BorderFx', 'ScrollTitle', 'Animations', 'LookupCovers', 'Scroll', 'H8', 'StageGo', 'StageViz', 'StageDrift',
                        'StageColor', 'StageLively', 'StageSmooth', 'StageCount', 'StageGlow', 'StageBright', 'LivelyLabel', 'SmoothLabel',
                        'CountLabel', 'GlowLabel', 'BrightLabel', 'StageCaps', 'StageDust', 'StageBeat', 'StageSpin', 'StageClock', 'StageReset',
-                       'StageShowCover', 'StageFadeText', 'StageGifBg', 'StageSpeakers', 'StageFlash', 'StageDancer') {
+                       'StageShowCover', 'StageFadeText', 'StageGifBg', 'StageSpeakers', 'StageFlash', 'StageDancer', 'StageNotes', 'StageCoverAs') {
             $script:S[$n] = $sw.FindName($n)
         }
         $S = $script:S
@@ -2472,6 +2552,8 @@ function Show-Settings([string]$section = '') {
         $S.StageViz.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($StageVizes.Keys), [string]$Cfg.fsViz))
         foreach ($k in $StageColors.Keys) { $null = $S.StageColor.Items.Add($StageColors[$k]) }
         $S.StageColor.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($StageColors.Keys), [string]$Cfg.fsColor))
+        foreach ($k in $StageCovers.Keys) { $null = $S.StageCoverAs.Items.Add($StageCovers[$k]) }
+        $S.StageCoverAs.SelectedIndex = [Math]::Max(0, [array]::IndexOf(@($StageCovers.Keys), [string]$Cfg.fsCoverAs))
         $S.StageLively.Value = [double]$Cfg.fsLively; $S.StageSmooth.Value = [double]$Cfg.fsSmooth; $S.StageCount.Value = [double]$Cfg.fsCount
         $S.StageGlow.Value = [double]$Cfg.fsGlow; $S.StageBright.Value = [double]$Cfg.fsBright
         Stage-Labels
@@ -2552,6 +2634,12 @@ function Show-Settings([string]$section = '') {
         $S.VlcSetup.Add_Click({ Setup-Vlc })
         $S.StageViz.Add_SelectionChanged({ $Cfg.fsViz = @($StageVizes.Keys)[$script:S.StageViz.SelectedIndex]; Save-Cfg; Apply-StageLook })
         $S.StageColor.Add_SelectionChanged({ $Cfg.fsColor = @($StageColors.Keys)[$script:S.StageColor.SelectedIndex]; Save-Cfg; Apply-StageLook })
+        # picking one also shows it, if the cover was off
+        $S.StageCoverAs.Add_SelectionChanged({
+            $Cfg.fsCoverAs = @($StageCovers.Keys)[$script:S.StageCoverAs.SelectedIndex]
+            $Cfg.fsShowCover = $true; $script:S.StageShowCover.IsChecked = $true
+            Save-Cfg; Apply-StageLook
+        })
         $S.StageLively.Add_ValueChanged({ $Cfg.fsLively = [Math]::Round($script:S.StageLively.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
         $S.StageSmooth.Add_ValueChanged({ $Cfg.fsSmooth = [Math]::Round($script:S.StageSmooth.Value, 2); Save-CfgSoon; Stage-Labels; Apply-StageLook })
         $S.StageCount.Add_ValueChanged({ $Cfg.fsCount = [int]$script:S.StageCount.Value; Save-CfgSoon; Stage-Labels; Apply-StageLook })

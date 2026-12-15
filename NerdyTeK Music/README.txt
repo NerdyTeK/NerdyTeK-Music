@@ -1,9 +1,21 @@
-NerdyTeK Music  v1.9.1                             made by TeK / NerdyTeK
+NerdyTeK Music  v1.9.7                             made by TeK / NerdyTeK
 ==========================================================================
 A small music bar that floats on top of World of Warcraft, so you never
 have to tab out. It drives the player you already use - Spotify, Apple
 Music (the PC app) or VLC - so your own playlists stay where they are.
 A little dude with headphones dances on it while your music plays.
+
+NEW IN 1.9.7
+  - Full screen: musical notes float up out of the two speakers, more of
+    them on the beat. (Gear > Full screen: "Two speakers" shows the
+    speakers, "Musical notes" turns the notes on or off.)
+  - Full screen: "Show the cover as" can be the cover, like before, or a
+    record player. The cover is the label on the record, the record turns
+    while the music plays, and the arm moves in as the song goes on.
+
+NEW IN 1.9.6
+  - Full screen uses far less of your processor and graphics card, and
+    stays smooth when you click on another window. It looks the same.
 
 NEW IN 1.8
   - Covers no longer get mixed up when you skip songs: the cover is read
@@ -88,7 +100,10 @@ FULL SCREEN WITH VISUALS
     Switches     caps on the bars, floating light, the cover beating
                  with the bass, turning the ring, the background
                  drifting, the clock, the cover on / off, your GIF as
-                 the background, speakers, beat flash, dancer corner
+                 the background, speakers, musical notes, beat flash,
+                 dancer corner
+    Show the     the cover, or a record player with the cover as its
+    cover as     label
   After three seconds without the mouse moving, the buttons and the
   pointer fade away. It covers the screen the bar is on.
 

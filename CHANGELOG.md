@@ -1,5 +1,14 @@
 # What's new
 
+## 2026-12-14: NerdyTeK Music 1.9.7
+
+- **Much lighter full screen:** it now draws a steady 30 pictures a second and prepares the heavy parts once instead of on every picture. On our test PC it went from about one whole processor core to about a seventh of one, and from 6.8% to 2.6% of the graphics card. It looks the same.
+- Full screen stays smooth when you click on another window, and it now tidies up its memory while it is open.
+- **New: musical notes** float up out of the two speakers, more of them on the beat. (Settings > Full screen. Turn on "Two speakers" to see them.)
+- **New: a record player.** Settings > Full screen > "Show the cover as". The cover is the label on the record, it turns while the music plays, and the arm moves in as the song goes on.
+- A first start puts the bar at the top middle of the screen again (it had been landing in the top left corner).
+- Your settings are kept.
+
 ## 2026-12-07: NerdyTeK Music 1.9.5
 
 - Full screen no longer freezes for a moment every few seconds (the app looked up program names over and over; now it remembers them)

@@ -332,16 +332,68 @@ namespace NtStage {
         }
     }
 
+    // (1.9.6) one surface that many small things are drawn on in a single go. The bars, their caps and the floating light
+    // used to be more than 300 separate elements, each laid out, colored and sent to the graphics card on its own,
+    // every frame: that was most of what the full screen cost.
+    class Sheet : FrameworkElement {
+        readonly DrawingVisual v = new DrawingVisual();
+        public Sheet() { IsHitTestVisible = false; AddVisualChild(v); }
+        protected override int VisualChildrenCount { get { return 1; } }
+        protected override Visual GetVisualChild(int index) { return v; }
+        public DrawingContext Open() { return v.RenderOpen(); }
+    }
+
+    // (1.9.6) the beat the visuals are drawn on: an even 30 a second. WPF's own timers can only wait in steps of about
+    // 16 ms, which makes 30 a second come out as an uneven 23. Never asks for a frame while the last one is still waiting.
+    class Beat {
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateWaitableTimerEx(IntPtr sec, IntPtr name, uint flags, uint access);
+        [DllImport("kernel32.dll")] static extern bool SetWaitableTimer(IntPtr h, ref long due, int period, IntPtr done, IntPtr arg, bool resume);
+        [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr h, uint ms);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        volatile bool run = true;
+        int waiting = 0;
+        public Beat(System.Windows.Threading.Dispatcher ui, double perSecond, Action frame) {
+            Action go = delegate { Interlocked.Exchange(ref waiting, 0); if (run) frame(); };
+            var th = new Thread(delegate() {
+                IntPtr h = CreateWaitableTimerEx(IntPtr.Zero, IntPtr.Zero, 2, 0x1F0003);     // the precise kind (Windows 10 1803 and up)
+                if (h == IntPtr.Zero) h = CreateWaitableTimerEx(IntPtr.Zero, IntPtr.Zero, 0, 0x1F0003);
+                var sw = Stopwatch.StartNew();
+                double step = 1000.0 / perSecond, next = step;
+                try {
+                    while (run && !ui.HasShutdownStarted) {
+                        double left = next - sw.Elapsed.TotalMilliseconds;
+                        if (left > 0.5) {
+                            long due = -(long)(left * 10000);
+                            if (h != IntPtr.Zero && SetWaitableTimer(h, ref due, 0, IntPtr.Zero, IntPtr.Zero, false)) WaitForSingleObject(h, 200);
+                            else Thread.Sleep((int)Math.Max(1, left));
+                        }
+                        next += step;
+                        double now = sw.Elapsed.TotalMilliseconds;
+                        if (next < now) next = now + step;                                  // fell behind: carry on from here, no catching up
+                        if (run && Interlocked.Exchange(ref waiting, 1) == 0) ui.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, go);
+                    }
+                } catch { } finally { if (h != IntPtr.Zero) CloseHandle(h); }
+            });
+            th.IsBackground = true; th.Name = "NtStageBeat"; th.Start();
+        }
+        public void Stop() { run = false; }
+    }
+
     public class Viz {
         public const int MAXB = 128;   // most bars
         public const int ND = 60;      // specks of floating light
         readonly Canvas bars, ringC, dustC, waveC;
         readonly FrameworkElement cover, bg, glowBox;
         readonly ScaleTransform glowZoom, pulse;
-        readonly Rectangle[] rects = new Rectangle[MAXB];
-        readonly Rectangle[] caps = new Rectangle[MAXB];
-        readonly Line[] spokes = new Line[MAXB * 2];
-        readonly Ellipse[] dust = new Ellipse[ND];
+        readonly Sheet barSheet = new Sheet(), dustSheet = new Sheet();
+        readonly Brush[] barFill = new Brush[MAXB], capFill = new Brush[MAXB];
+        readonly Sheet ringSheet = new Sheet();
+        const int RSHADES = 24;        // how many steps of see-through the ring's lines come in
+        readonly Color[] spokeCol = new Color[MAXB * 2];
+        readonly Dictionary<int, Pen> spokePen = new Dictionary<int, Pen>();   // made when first needed, emptied when the look changes
+        double spokeTh = 3;
+        const int SHADES = 48;         // how many steps of see-through the specks of light come in
+        readonly ImageSource[] dustFill = new ImageSource[SHADES + 1];
         readonly System.Windows.Shapes.Path wave, waveLine;
         readonly double[] dx = new double[ND], dy = new double[ND], dv = new double[ND], ds = new double[ND], dph = new double[ND];
         readonly float[] raw = new float[MAXB];
@@ -351,7 +403,7 @@ namespace NtStage {
         readonly float[] seed = new float[MAXB];
         readonly Stopwatch clock = Stopwatch.StartNew();
         readonly Random rnd = new Random(11);
-        double lastW = -1, lastH = -1, lastT = 0, turn = 0;
+        double lastT = 0, turn = 0;
         // (1.9.5) how smooth it really is, for the log: frames drawn, frames that came more than 50 ms late, the worst gap
         public int Frames, Slow; public double Worst;
         int laidOut = -1, laidStyle = -1;
@@ -376,32 +428,41 @@ namespace NtStage {
         public UIElement Flash;
         public bool Speakers = false, FlashOn = false;
 
+        // (1.9.7) musical notes that float up out of the speakers: a few all the time, more on the beat
+        public bool Notes = false;
+        Canvas noteC; FrameworkElement boxL, boxR;
+        const int NN = 36, NSHADES = 16;
+        readonly Sheet noteSheet = new Sheet();
+        readonly double[] nAge = new double[NN], nLife = new double[NN], nX = new double[NN], nY = new double[NN], nVx = new double[NN],
+                          nVy = new double[NN], nSize = new double[NN], nPh = new double[NN], nTilt = new double[NN];
+        readonly int[] nKind = new int[NN], nHue = new int[NN];
+        double noteWait = 0; bool noteSide = false, noteArmed = true, noteShown = false;
+        static readonly int[] noteChar = { 0x266A, 0x266B, 0x2669, 0x266C };      // the four note signs
+        static readonly byte[][] noteMask = new byte[4][];
+        readonly Dictionary<int, ImageSource> notePic = new Dictionary<int, ImageSource>();
+        public void AttachNotes(Canvas canvas, FrameworkElement left, FrameworkElement right) {
+            noteC = canvas; boxL = left; boxR = right; noteC.Children.Add(noteSheet);
+            for (int i = 0; i < NN; i++) nAge[i] = -1;
+        }
+        // (1.9.7) the record player: the record turns, the arm follows the song
+        public bool Vinyl = false;
+        public RotateTransform Record, Arm;
+        double spin = 0, armAt = -4;
+
         FrameworkElement prog; double progMax = 0, progPos = 0, progLen = 0, progAt = 0; bool progRun = false;
 
         public Viz(Canvas bars, Canvas ring, Canvas dustCanvas, Canvas waveCanvas, FrameworkElement cover, FrameworkElement background,
                    FrameworkElement glowBox, ScaleTransform glowZoom, ScaleTransform pulse) {
             this.bars = bars; this.ringC = ring; this.dustC = dustCanvas; this.waveC = waveCanvas; this.cover = cover; this.bg = background;
             this.glowBox = glowBox; this.glowZoom = glowZoom; this.pulse = pulse;
-            for (int i = 0; i < MAXB; i++) {
-                seed[i] = (float)rnd.NextDouble() * 6.28f;
-                var rc = new Rectangle(); rc.IsHitTestVisible = false; rc.Visibility = Visibility.Collapsed;
-                rects[i] = rc; bars.Children.Add(rc);
-                var cp = new Rectangle(); cp.Height = 3; cp.RadiusX = 1.5; cp.RadiusY = 1.5; cp.IsHitTestVisible = false; cp.Visibility = Visibility.Collapsed;
-                caps[i] = cp; bars.Children.Add(cp);
-            }
-            for (int i = 0; i < MAXB * 2; i++) {
-                var ln = new Line(); ln.StrokeThickness = 3; ln.StrokeStartLineCap = PenLineCap.Round; ln.StrokeEndLineCap = PenLineCap.Round;
-                ln.IsHitTestVisible = false; ln.Visibility = Visibility.Collapsed;
-                spokes[i] = ln; ringC.Children.Add(ln);
-            }
+            for (int i = 0; i < MAXB; i++) seed[i] = (float)rnd.NextDouble() * 6.28f;
+            bars.Children.Add(barSheet);
+            ringC.Children.Add(ringSheet);
             wave = new System.Windows.Shapes.Path(); wave.IsHitTestVisible = false; waveC.Children.Add(wave);
             waveLine = new System.Windows.Shapes.Path(); waveLine.IsHitTestVisible = false; waveLine.StrokeThickness = 3;
             waveLine.StrokeLineJoin = PenLineJoin.Round; waveC.Children.Add(waveLine);
-            for (int i = 0; i < ND; i++) {
-                var e = new Ellipse(); e.IsHitTestVisible = false;
-                dust[i] = e; dustC.Children.Add(e);
-                dx[i] = -1;
-            }
+            for (int i = 0; i < ND; i++) dx[i] = -1;
+            dustC.Children.Add(dustSheet);
             Paint();
         }
 
@@ -430,20 +491,21 @@ namespace NtStage {
 
         void Paint() {
             int n = Math.Max(8, Math.Min(MAXB, BarCount));
+            Color last = Colors.Transparent;
             for (int i = 0; i < MAXB; i++) {
                 int idx = Style == 1 ? Math.Abs(i - n / 2) * 2 : i;     // mirrored: the middle is the low notes
                 Color c = ColorAt(Math.Min(idx, n - 1), n);
-                var g = new LinearGradientBrush(); g.StartPoint = new Point(0, 0); g.EndPoint = new Point(0, 1);
-                g.GradientStops.Add(new GradientStop(c, 0));
-                g.GradientStops.Add(new GradientStop(Color.FromArgb(50, c.R, c.G, c.B), 1));
-                g.Freeze(); rects[i].Fill = g;
-                var cb = new SolidColorBrush(Color.FromArgb(240, Lift(c.R), Lift(c.G), Lift(c.B))); cb.Freeze(); caps[i].Fill = cb;
+                if (i > 0 && c == last) { barFill[i] = barFill[i - 1]; capFill[i] = capFill[i - 1]; continue; }     // the same color is made once
+                last = c;
+                var g = new ImageBrush(Fade(c)); g.Freeze(); barFill[i] = g;
+                var cb = new SolidColorBrush(Color.FromArgb(240, Lift(c.R), Lift(c.G), Lift(c.B))); cb.Freeze(); capFill[i] = cb;
             }
             for (int i = 0; i < MAXB * 2; i++) {
                 Color c = ColorAt(i < MAXB ? i : MAXB * 2 - 1 - i, MAXB);
                 if (ColorMode == 2) c = Hue((double)i / (MAXB * 2));
-                var s = new SolidColorBrush(c); s.Freeze(); spokes[i].Stroke = s;
+                spokeCol[i] = c;
             }
+            spokePen.Clear(); notePic.Clear();
             Color b0 = Base();
             var wf = new LinearGradientBrush(); wf.StartPoint = new Point(0, 0); wf.EndPoint = new Point(ColorMode >= 2 ? 1 : 0, 1);
             if (ColorMode == 2) { for (int k = 0; k <= 6; k++) { var h = Hue(k / 7.0); wf.GradientStops.Add(new GradientStop(Color.FromArgb(150, h.R, h.G, h.B), k / 6.0)); } }
@@ -451,13 +513,43 @@ namespace NtStage {
             else { wf.GradientStops.Add(new GradientStop(Color.FromArgb(150, b0.R, b0.G, b0.B), 0)); wf.GradientStops.Add(new GradientStop(Color.FromArgb(10, b0.R, b0.G, b0.B), 1)); }
             wf.Freeze(); wave.Fill = wf;
             var wl = new SolidColorBrush(Color.FromArgb(255, Lift(b0.R), Lift(b0.G), Lift(b0.B))); wl.Freeze(); waveLine.Stroke = wl;
-            var d = new RadialGradientBrush();
-            d.GradientStops.Add(new GradientStop(Color.FromArgb(255, Lift(b0.R), Lift(b0.G), Lift(b0.B)), 0));
-            d.GradientStops.Add(new GradientStop(Color.FromArgb(0, b0.R, b0.G, b0.B), 1));
-            d.Freeze();
-            foreach (var e in dust) e.Fill = d;
-            var gb = glowBox as Border;
+            // little pictures of a soft dot, from hardly there to full, shared by every speck
+            for (int i = 1; i <= SHADES; i++) dustFill[i] = SoftDot(Color.FromRgb(Lift(b0.R), Lift(b0.G), Lift(b0.B)), b0, (double)i / SHADES);
+            var gh = glowBox as Panel;                  // (1.9.6) the glow sits inside a holder that keeps its finished picture
+            var gb = (gh != null && gh.Children.Count > 0 ? gh.Children[0] : glowBox) as Border;
             if (gb != null) { var gs = new SolidColorBrush(b0); gs.Freeze(); gb.Background = gs; }
+        }
+
+        // (1.9.6) the fade on a bar (its color at the top, see-through at the bottom) as a small ready-made picture. A live
+        // gradient is worked out and sent to the graphics card again for every bar in every frame: three quarters of
+        // everything the full screen cost. The picture is sent once.
+        static BitmapSource Fade(Color c) {
+            const int H = 256;
+            var px = new byte[2 * H * 4];
+            for (int y = 0; y < H; y++) {
+                double a = (255 - 205.0 * (y + 0.5) / H) / 255;
+                for (int x = 0; x < 2; x++) {
+                    int o = (y * 2 + x) * 4;
+                    px[o] = (byte)Math.Round(c.B * a); px[o + 1] = (byte)Math.Round(c.G * a); px[o + 2] = (byte)Math.Round(c.R * a); px[o + 3] = (byte)Math.Round(255 * a);
+                }
+            }
+            var b = BitmapSource.Create(2, H, 96, 96, PixelFormats.Pbgra32, null, px, 8);
+            b.Freeze();
+            return b;
+        }
+        static BitmapSource SoftDot(Color mid, Color edge, double strength) {
+            const int S = 32;
+            var px = new byte[S * S * 4];
+            for (int y = 0; y < S; y++)
+                for (int x = 0; x < S; x++) {
+                    double rx = (x + 0.5) / S * 2 - 1, ry = (y + 0.5) / S * 2 - 1, r = Math.Min(1, Math.Sqrt(rx * rx + ry * ry)), a = (1 - r) * strength;
+                    int o = (y * S + x) * 4;
+                    px[o] = (byte)((mid.B + (edge.B - mid.B) * r) * a); px[o + 1] = (byte)((mid.G + (edge.G - mid.G) * r) * a);
+                    px[o + 2] = (byte)((mid.R + (edge.R - mid.R) * r) * a); px[o + 3] = (byte)(255 * a);
+                }
+            var b = BitmapSource.Create(S, S, 96, 96, PixelFormats.Pbgra32, null, px, S * 4);
+            b.Freeze();
+            return b;
         }
 
         public void AttachProgress(FrameworkElement bar, double maxWidth) { prog = bar; progMax = maxWidth; }
@@ -465,10 +557,13 @@ namespace NtStage {
             progPos = pos; progLen = len; progRun = running; progAt = clock.Elapsed.TotalSeconds;
         }
 
-        public void Start() { if (on) return; on = true; CompositionTarget.Rendering += Tick; }
-        public void Stop() { if (!on) return; on = false; CompositionTarget.Rendering -= Tick; }
+        // (1.9.6) 30 frames a second. It used to draw as fast as the PC could go (60-90 a second on a 240 Hz screen), so the
+        // window had no time left for anything else.
+        Beat beatClock;
+        public void Start() { if (on) return; on = true; beatClock = new Beat(bars.Dispatcher, 30, Tick); }
+        public void Stop() { if (!on) return; on = false; if (beatClock != null) { beatClock.Stop(); beatClock = null; } }
 
-        void Tick(object sender, EventArgs e) { try { Frame(); } catch { } }
+        void Tick() { if (!on) return; try { Frame(); } catch { } }
 
         void Frame() {
             double t = clock.Elapsed.TotalSeconds;
@@ -529,6 +624,8 @@ namespace NtStage {
                 if (ConeL != null) { ConeL.ScaleX = cone; ConeL.ScaleY = cone; }
                 if (ConeR != null) { ConeR.ScaleX = cone; ConeR.ScaleY = cone; }
             }
+            if (Vinyl) DrawVinyl(t, dt);
+            if (noteC != null) DrawNotes(dt);
             if (Flash != null) Flash.Opacity = FlashOn ? 0.16 * beat * beat : 0.0;
             if (DancerPulse != null) { double dz = 1 + 0.10 * beat + 0.04 * avgLow; DancerPulse.ScaleX = dz; DancerPulse.ScaleY = dz; }
 
@@ -548,35 +645,18 @@ namespace NtStage {
             double W = bars.ActualWidth, H = bars.ActualHeight;
             if (W <= 0 || H <= 0) return;
             double slot = W / n, bw = Math.Max(2, slot * 0.62);
-            if (W != lastW || H != lastH || laidOut != n) {
-                lastW = W; lastH = H; laidOut = n;
-                for (int i = 0; i < MAXB; i++) {
-                    bool use = i < n;
-                    rects[i].Visibility = Visibility.Collapsed; caps[i].Visibility = Visibility.Collapsed;
-                    if (!use) continue;
-                    rects[i].Width = bw; caps[i].Width = bw;
-                    double r = Math.Min(4, bw / 2); rects[i].RadiusX = r; rects[i].RadiusY = r;
-                    double x = i * slot + (slot - bw) / 2;
-                    Canvas.SetLeft(rects[i], x); Canvas.SetLeft(caps[i], x);
-                }
-                Paint();
-            }
+            if (laidOut != n) { laidOut = n; Paint(); }
+            double r = Math.Min(4, bw / 2);
             int half = n / 2;
-            for (int i = 0; i < n; i++) {
-                // mirrored: the low notes in the middle, spreading out to both sides
-                int b = Style == 1 ? Math.Min(n - 1, Math.Abs(i - half) * 2) : i;
-                double v = sm[b];
-                double h = v * H;
-                var r = rects[i];
-                if (h < 2) { if (r.Visibility != Visibility.Collapsed) r.Visibility = Visibility.Collapsed; }
-                else {
-                    if (r.Visibility != Visibility.Visible) r.Visibility = Visibility.Visible;
-                    r.Height = h; Canvas.SetTop(r, H - h);
+            using (var g = barSheet.Open()) {
+                for (int i = 0; i < n; i++) {
+                    // mirrored: the low notes in the middle, spreading out to both sides
+                    int b = Style == 1 ? Math.Min(n - 1, Math.Abs(i - half) * 2) : i;
+                    double x = i * slot + (slot - bw) / 2, h = sm[b] * H;
+                    if (h >= 2) g.DrawRoundedRectangle(barFill[i], null, new Rect(x, H - h, bw, h), r, r);
+                    double cy = capY[b] * H;
+                    if (Caps && cy >= 6) g.DrawRoundedRectangle(capFill[i], null, new Rect(x, H - cy - 7, bw, 3), 1.5, 1.5);
                 }
-                var c = caps[i];
-                double cy = capY[b] * H;
-                if (!Caps || cy < 6) { if (c.Visibility != Visibility.Collapsed) c.Visibility = Visibility.Collapsed; }
-                else { if (c.Visibility != Visibility.Visible) c.Visibility = Visibility.Visible; Canvas.SetTop(c, H - cy - 7); }
             }
         }
 
@@ -607,6 +687,16 @@ namespace NtStage {
             if (closed) g.LineTo(new Point(W, H), false, false);
         }
 
+        Pen SpokePen(int i, int shade) {
+            Color c = spokeCol[i];
+            int key = (shade << 24) | (c.R << 16) | (c.G << 8) | c.B;
+            Pen p;
+            if (spokePen.TryGetValue(key, out p)) return p;
+            var b = new SolidColorBrush(Color.FromArgb((byte)(255 * shade / RSHADES), c.R, c.G, c.B)); b.Freeze();
+            p = new Pen(b, spokeTh); p.StartLineCap = PenLineCap.Round; p.EndLineCap = PenLineCap.Round; p.Freeze();
+            spokePen[key] = p;
+            return p;
+        }
         void DrawRing(int n, double dt) {
             if (cover.ActualWidth <= 0) return;
             Point c;
@@ -614,12 +704,12 @@ namespace NtStage {
             int m = Math.Min(MAXB * 2, n * 2);
             if (laidOut != m) {
                 laidOut = m;
-                for (int i = 0; i < MAXB * 2; i++) spokes[i].Visibility = i < m ? Visibility.Visible : Visibility.Collapsed;
-                double th = Math.Max(2, Math.Min(5, 900.0 / m)); for (int i = 0; i < m; i++) spokes[i].StrokeThickness = th;
+                spokeTh = Math.Max(2, Math.Min(5, 900.0 / m)); spokePen.Clear();
             }
             if (Spin) turn += dt * 0.12 * (0.4 + Level);
             double r0 = Math.Max(cover.ActualWidth, cover.ActualHeight) * 0.5 * 1.15 + 14 + 8 * beat;
             int half = m / 2;
+            using (var g = ringSheet.Open())
             for (int i = 0; i < m; i++) {
                 int k = i < half ? i : m - 1 - i;           // mirrored, so the ring is symmetrical
                 int b = Math.Min(n - 1, (int)((double)k / half * n));
@@ -627,10 +717,9 @@ namespace NtStage {
                 double a = turn + 2 * Math.PI * i / m - Math.PI / 2;
                 double len = 3 + v * Math.Min(190, r0 * 0.9);
                 double ca = Math.Cos(a), sa = Math.Sin(a);
-                var ln = spokes[i];
-                ln.X1 = c.X + ca * r0; ln.Y1 = c.Y + sa * r0;
-                ln.X2 = c.X + ca * (r0 + len); ln.Y2 = c.Y + sa * (r0 + len);
-                ln.Opacity = 0.3 + 0.7 * Math.Min(1, v * 1.4);
+                double op = 0.3 + 0.7 * Math.Min(1, v * 1.4);
+                g.DrawLine(SpokePen(i, (int)Math.Round(op * RSHADES)), new Point(c.X + ca * r0, c.Y + sa * r0),
+                           new Point(c.X + ca * (r0 + len), c.Y + sa * (r0 + len)));
             }
         }
 
@@ -638,8 +727,8 @@ namespace NtStage {
         void DrawDust(double t, double dt) {
             double W = dustC.ActualWidth, H = dustC.ActualHeight;
             if (W <= 0 || H <= 0) return;
+            using (var g = dustSheet.Open())
             for (int i = 0; i < ND; i++) {
-                var e = dust[i];
                 if (dx[i] < 0 || dy[i] < -40) {
                     bool first = dx[i] < 0;
                     dx[i] = rnd.NextDouble() * W;
@@ -647,16 +736,113 @@ namespace NtStage {
                     dv[i] = 10 + rnd.NextDouble() * 24;
                     ds[i] = 3 + rnd.NextDouble() * 10;
                     dph[i] = rnd.NextDouble() * 6.28;
-                    e.Width = ds[i]; e.Height = ds[i];
                 }
                 double speed = dv[i] * (0.35 + 1.4 * Level * Lively + 1.2 * beat) * (Playing ? 1 : 0.3);
                 dy[i] -= speed * dt;
                 double sway = Math.Sin(t * 0.5 + dph[i]) * 20;
-                Canvas.SetLeft(e, dx[i] + sway);
-                Canvas.SetTop(e, dy[i]);
                 double edge = Math.Min(1, Math.Min(dy[i] / 140.0, (H - dy[i]) / 140.0));
-                e.Opacity = Math.Max(0, edge) * (0.12 + 0.45 * Level + 0.25 * beat) * wake;
+                int shade = (int)Math.Round(SHADES * Math.Max(0, Math.Min(1, Math.Max(0, edge) * (0.12 + 0.45 * Level + 0.25 * beat) * wake)));
+                if (shade > 0) g.DrawImage(dustFill[shade], new Rect(dx[i] + sway, dy[i], ds[i], ds[i]));
             }
+        }
+
+        // 33 turns a minute while it plays; it winds down when the music is paused and the arm goes back to its rest.
+        // With no song length the arm stays near the start.
+        void DrawVinyl(double t, double dt) {
+            spin += ((Playing ? 200.0 : 0.0) - spin) * Math.Min(1, dt * 2.2);
+            if (Record != null && spin > 0.5) Record.Angle = (Record.Angle + spin * dt) % 360;
+            double want = -4;
+            if (Playing) {
+                double p = progLen > 0 ? Math.Max(0, Math.Min(1, (progPos + (progRun ? t - progAt : 0)) / progLen)) : 0;
+                want = 9 + 25 * p;
+            }
+            armAt += (want - armAt) * Math.Min(1, dt * 3);
+            if (Arm != null && Math.Abs(Arm.Angle - armAt) > 0.01) Arm.Angle = armAt;
+        }
+
+        // the shape of each note, drawn once
+        static byte[] NoteMask(int kind) {
+            if (noteMask[kind] != null) return noteMask[kind];
+            const int S = 64;
+            // (a PC without that font gets round dots instead of notes)
+            Geometry geo = null;
+            try {
+                GlyphTypeface gt; ushort gi;
+                if (new Typeface("Segoe UI Symbol").TryGetGlyphTypeface(out gt) && gt.CharacterToGlyphMap.TryGetValue(noteChar[kind], out gi)) geo = gt.GetGlyphOutline(gi, 52, 52);
+            } catch { }
+            if (geo == null || geo.Bounds.IsEmpty) geo = new EllipseGeometry(new Point(0, 0), 10, 10);
+            var box = geo.Bounds;
+            var dv = new DrawingVisual();
+            using (var g = dv.RenderOpen()) {
+                double z = Math.Min(54 / box.Width, 54 / box.Height);
+                g.PushTransform(new TranslateTransform(S / 2.0, S / 2.0)); g.PushTransform(new ScaleTransform(z, z));
+                g.PushTransform(new TranslateTransform(-box.X - box.Width / 2, -box.Y - box.Height / 2));
+                g.DrawGeometry(Brushes.White, null, geo);
+            }
+            var r = new RenderTargetBitmap(S, S, 96, 96, PixelFormats.Pbgra32); r.Render(dv);
+            var px = new byte[S * S * 4]; r.CopyPixels(px, S * 4, 0);
+            var a = new byte[S * S]; for (int i = 0; i < a.Length; i++) a[i] = px[i * 4 + 3];
+            return noteMask[kind] = a;
+        }
+        ImageSource NotePic(int kind, int hue, int shade) {
+            int key = kind * 10000 + hue * 100 + shade;
+            ImageSource got;
+            if (notePic.TryGetValue(key, out got)) return got;
+            const int S = 64;
+            Color b = Base(), c = ColorMode == 2 ? Hue(hue / 8.0) : (hue % 2 == 0 ? b : Color.FromRgb(Lift(b.R), Lift(b.G), Lift(b.B)));
+            var m = NoteMask(kind); var px = new byte[S * S * 4]; double k = (double)shade / NSHADES / 255;
+            for (int i = 0; i < m.Length; i++) {
+                double a = m[i] * k; int o = i * 4;
+                px[o] = (byte)(c.B * a); px[o + 1] = (byte)(c.G * a); px[o + 2] = (byte)(c.R * a); px[o + 3] = (byte)(255 * a);
+            }
+            var pic = BitmapSource.Create(S, S, 96, 96, PixelFormats.Pbgra32, null, px, S * 4); pic.Freeze();
+            notePic[key] = pic;
+            return pic;
+        }
+        void NewNote() {
+            int i = 0; while (i < NN && nAge[i] >= 0) i++;
+            if (i == NN) return;
+            noteSide = !noteSide;
+            var box = noteSide ? boxL : boxR;
+            if (box == null || box.ActualWidth <= 0) return;
+            // out of the big cone
+            Point p = box.TranslatePoint(new Point(box.ActualWidth / 2, box.ActualHeight * 0.67), noteC);
+            double inward = noteSide ? 1 : -1;
+            nAge[i] = 0; nLife[i] = 3.2 + rnd.NextDouble() * 1.8;
+            nX[i] = p.X + (rnd.NextDouble() - 0.5) * 50; nY[i] = p.Y + (rnd.NextDouble() - 0.5) * 30;
+            nVx[i] = inward * (14 + rnd.NextDouble() * 60); nVy[i] = -(70 + rnd.NextDouble() * 70);
+            nSize[i] = 42 + rnd.NextDouble() * 34; nPh[i] = rnd.NextDouble() * 6.28; nTilt[i] = (rnd.NextDouble() - 0.5) * 24;
+            nKind[i] = rnd.Next(4); nHue[i] = rnd.Next(8);
+        }
+        void DrawNotes(double dt) {
+            bool go = Notes && Speakers;
+            if (!go && !noteShown) return;
+            if (go && Playing && Level > 0.02) {
+                noteWait -= dt * (0.6 + 2.2 * Level);
+                if (noteWait <= 0) { NewNote(); noteWait = 0.7 + rnd.NextDouble() * 0.5; }
+                if (beat > 0.35 && noteArmed) { noteArmed = false; NewNote(); NewNote(); }
+                if (beat < 0.2) noteArmed = true;
+            }
+            bool any = false;
+            using (var g = noteSheet.Open())
+                for (int i = 0; i < NN; i++) {
+                    if (nAge[i] < 0) continue;
+                    nAge[i] += dt;
+                    double q = nAge[i] / nLife[i];
+                    if (q >= 1 || !go) { nAge[i] = -1; continue; }
+                    any = true;
+                    nX[i] += nVx[i] * dt; nY[i] += nVy[i] * dt;
+                    double sway = Math.Sin(nAge[i] * 2.2 + nPh[i]);
+                    double grow = Math.Min(1, nAge[i] / 0.35), z = nSize[i] * (0.35 + 0.65 * grow);
+                    double see = 0.95 * Math.Min(1, nAge[i] / 0.25) * Math.Min(1, (1 - q) / 0.45);
+                    int shade = (int)Math.Round(NSHADES * see);
+                    if (shade <= 0) continue;
+                    double x = nX[i] + sway * 16, y = nY[i];
+                    g.PushTransform(new RotateTransform(nTilt[i] + sway * 12, x, y));
+                    g.DrawImage(NotePic(nKind[i], nHue[i], shade), new Rect(x - z / 2, y - z / 2, z, z));
+                    g.Pop();
+                }
+            noteShown = any;
         }
 
         void DrawProgress(double t) {
