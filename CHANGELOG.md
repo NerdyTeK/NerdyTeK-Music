@@ -1,5 +1,13 @@
 # What's new
 
+## 2026-12-21: NerdyTeK Music 1.9.8
+
+- **Fixed: the bar could stop after your PC had been on for about 25 days.** The song and time froze until you restarted the app. It keeps going now.
+- Song titles in Japanese, Chinese and other alphabets no longer get mixed up when the cover is looked up, and a title with a broken character no longer trips the lookup.
+- Turning cover lookup off stops any lookup that was still waiting.
+- Songs and mixes longer than an hour show the hours (1:02:15).
+- Your settings are kept.
+
 ## 2026-12-14: NerdyTeK Music 1.9.7
 
 - **Much lighter full screen:** it now draws a steady 30 pictures a second and prepares the heavy parts once instead of on every picture. On our test PC it went from about one whole processor core to about a seventh of one, and from 6.8% to 2.6% of the graphics card. It looks the same.

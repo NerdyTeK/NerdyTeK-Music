@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.7'
+$Version = '1.9.8'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -201,7 +201,7 @@ function Vol-Names {
 function Vol-Get { $n = Vol-Names; if (-not $n) { return -1 }; try { return [double][NtStage.AppVolume]::Get($n) } catch { return -1 } }
 function Vol-Set([double]$v) { $n = Vol-Names; if (-not $n) { return 0 }; try { return [NtStage.AppVolume]::Set($n, [single]$v) } catch { return 0 } }
 function Vol-Muted { $n = Vol-Names; if (-not $n) { return $false }; try { return ([NtStage.AppVolume]::GetMute($n) -eq 1) } catch { return $false } }
-$script:VolMsg = ''; $script:VolMsgUntil = 0; $script:VolLogAt = 0
+$script:VolMsg = ''; $script:VolMsgUntil = 0; $script:VolLogAt = -5000
 function Show-Vol {
     $v = Vol-Get
     $who = $Names[[string]$script:Kind]
@@ -257,6 +257,10 @@ $Swatches = [ordered]@{ '' = 'Theme'; '#FF4D4D' = 'Red'; '#FF8A1F' = 'Orange'; '
 # the answers. (1.2 asked from the bar's own thread: when Windows was slow to answer, the bar froze and
 # stopped following play / pause until it was restarted.)
 $Shared = [hashtable]::Synchronized(@{
+    clock = [Diagnostics.Stopwatch]::StartNew()
+    lookupGate = New-Object object
+    lookupGeneration = 0
+    lookupClient = $null
     stop = $false; source = [string]$Cfg.source; vlcPassword = [string]$Cfg.vlcPassword; vlcPort = [int]$Cfg.vlcPort
     logFile = $LogFile; state = $null; art = $null; lookup = [bool]$Cfg.lookupCovers; extra = $null
     cmds = New-Object 'System.Collections.Concurrent.ConcurrentQueue[string]'
@@ -354,12 +358,15 @@ function Init-Http {
     } catch { WLog "online lookup not available: $_"; $script:Http = $null }
 }
 function Plain([string]$t) {
-    $t = $t.ToLower()
+    # (Dec 21) a broken character in a title makes Normalize() throw; fall back to the plain text
+    try { $t = $t.Normalize() } catch { }
+    $t = $t.ToLowerInvariant()
     $t = [regex]::Replace($t, '\s*[\(\[][^\)\]]*[\)\]]', '')
-    [regex]::Replace($t, '[^a-z0-9]', '')
+    [regex]::Replace($t, '[^\p{L}\p{M}\p{Nd}]', '')
 }
 function Start-Lookup([string]$key, [string]$title, [string]$artist, [bool]$needArt, [bool]$needLen) {
-    if (-not $Shared.lookup -or -not $title) { return }
+    if (-not $Shared.lookup -or -not $title -or -not (Plain $title)) { return }
+    $generation = $Shared.lookupGeneration
     if ($script:LookCache.ContainsKey($key)) {
         $c = $script:LookCache[$key]
         if ($needArt -and $c.bytes) { $Shared.art = @{ key = $key; bytes = $c.bytes; online = $true; sig = 'online:' + $c.bytes.Length } }
@@ -374,15 +381,31 @@ function Start-Lookup([string]$key, [string]$title, [string]$artist, [bool]$need
     $term = [Uri]::EscapeDataString(("$title $who").Trim())
     $url = "https://itunes.apple.com/search?media=music&entity=song&limit=8&term=$term"
     try {
-        $script:Look = @{ key = $key; title = $title; who = $who; stage = 'search'; needArt = $needArt; needLen = $needLen
-                          task = $script:Http.GetStringAsync($url); started = [Environment]::TickCount }
+        [Threading.Monitor]::Enter($Shared.lookupGate)
+        try {
+            if (-not $Shared.lookup -or $generation -ne $Shared.lookupGeneration -or $Shared.stop) { return }
+            $Shared.lookupClient = $script:Http
+            $script:Look = @{ generation = $generation; key = $key; title = $title; who = $who; stage = 'search'; needArt = $needArt; needLen = $needLen
+                              task = $script:Http.GetStringAsync($url); started = $Shared.clock.ElapsedMilliseconds }
+        } finally { [Threading.Monitor]::Exit($Shared.lookupGate) }
     } catch { WLog "lookup: $_"; $script:Look = $null }
 }
 function Step-Lookup {
+    if (-not $script:Look) { return }
+    [Threading.Monitor]::Enter($Shared.lookupGate)
+    try {
+        if (-not $Shared.lookup -or $Shared.stop -or $script:Look.generation -ne $Shared.lookupGeneration -or $script:Look.key -ne $script:LastKey) {
+            $script:Look = $null
+            return
+        }
+        Complete-Lookup
+    } finally { [Threading.Monitor]::Exit($Shared.lookupGate) }
+}
+function Complete-Lookup {
     $L = $script:Look
     if (-not $L) { return }
     if (-not $L.task.IsCompleted) {
-        if ([Environment]::TickCount - $L.started -gt 12000) { $script:Look = $null }
+        if ($Shared.clock.ElapsedMilliseconds - $L.started -gt 12000) { $script:Look = $null }
         return
     }
     if ($L.task.IsFaulted -or $L.task.IsCanceled) {
@@ -396,15 +419,19 @@ function Step-Lookup {
         try {
             $res = ($L.task.Result | ConvertFrom-Json).results
             $want = Plain $L.title; $wantWho = Plain $L.who
-            foreach ($r in $res) { if ((Plain ([string]$r.trackName)) -eq $want -and (-not $wantWho -or (Plain ([string]$r.artistName)).Contains($wantWho) -or $wantWho.Contains((Plain ([string]$r.artistName))))) { $pick = $r; break } }
-            if (-not $pick) { foreach ($r in $res) { if ((Plain ([string]$r.trackName)) -eq $want) { $pick = $r; break } } }
+            foreach ($r in $res) {
+                if (-not $want -or (Plain ([string]$r.trackName)) -cne $want) { continue }
+                $candidate = Plain ([string]$r.artistName)
+                if (-not $wantWho -or ($candidate -and ($candidate.Contains($wantWho) -or $wantWho.Contains($candidate)))) { $pick = $r; break }
+            }
+            if ($want -and -not $pick) { foreach ($r in $res) { if ((Plain ([string]$r.trackName)) -eq $want) { $pick = $r; break } } }
         } catch { WLog "lookup answer: $_" }
         $len = $(if ($pick -and $pick.trackTimeMillis) { [double]$pick.trackTimeMillis / 1000.0 } else { 0 })
         $script:LookCache[$L.key] = @{ len = $len; bytes = $null }
         $Shared.extra = @{ key = $L.key; len = $len }
         if ($pick -and $L.needArt -and $pick.artworkUrl100) {
             $art = ([string]$pick.artworkUrl100) -replace '100x100bb', '600x600bb'
-            try { $L.task = $script:Http.GetByteArrayAsync($art); $L.stage = 'art'; $L.started = [Environment]::TickCount; return } catch { }
+            try { $L.task = $script:Http.GetByteArrayAsync($art); $L.stage = 'art'; $L.started = $Shared.clock.ElapsedMilliseconds; return } catch { }
         }
         $script:Look = $null
         return
@@ -434,7 +461,7 @@ $script:PrevSig = ''; $script:CurSig = ''; $script:ArtAt = 0; $script:Doubt = $f
 $script:ArtChecks = New-Object System.Collections.ArrayList
 function Poll-Once {
     $c = Pick
-    $st = @{ kind = 'none'; title = ''; artist = ''; playing = $false; pos = 0; len = 0; at = [Environment]::TickCount
+    $st = @{ kind = 'none'; title = ''; artist = ''; playing = $false; pos = 0; len = 0; at = $Shared.clock.ElapsedMilliseconds
              shuffle = $false; repeat = 'None'; canShuffle = $false; canRepeat = $false; key = ''; note = ''; vlcWeb = $false; tlStamp = '' }
     if (-not $c) { $Shared.state = $st; return }
     $st.kind = $c.kind
@@ -474,10 +501,10 @@ function Poll-Once {
             $script:CurSig = $(if ($doubt) { '' } else { $sig })
             $Shared.art = @{ key = $st.key; bytes = $bytes; sig = $sig }
             if ($doubt) { $bytes = $true }      # (so no online cover is fetched over what may be the right one)
-            $script:ArtAt = [Environment]::TickCount
+            $script:ArtAt = $Shared.clock.ElapsedMilliseconds
             $script:ArtChecks.Clear(); $null = $script:ArtChecks.Add(700); $null = $script:ArtChecks.Add(1800); $null = $script:ArtChecks.Add(4000)
             if (-not $bytes -or $st.len -le 0) { Start-Lookup $st.key $st.title ([string]$props.Artist) (-not $bytes) ($st.len -le 0) }
-        } elseif ($script:ArtChecks.Count -gt 0 -and ([Environment]::TickCount - $script:ArtAt) -ge [int]$script:ArtChecks[0]) {
+        } elseif ($script:ArtChecks.Count -gt 0 -and ($Shared.clock.ElapsedMilliseconds - $script:ArtAt) -ge [int]$script:ArtChecks[0]) {
             $script:ArtChecks.RemoveAt(0)
             $lastLook = ($script:ArtChecks.Count -eq 0)
             $bytes = $null
@@ -516,7 +543,7 @@ function Poll-Once {
         $st.key = $st.title
         if ($st.key -ne $script:LastKey) { $script:LastKey = $st.key; $Shared.art = @{ key = $st.key; bytes = $null } }
     }
-    $st.at = [Environment]::TickCount
+    $st.at = $Shared.clock.ElapsedMilliseconds
     $Shared.state = $st
     try { Step-Lookup } catch { WLog "lookup: $_"; $script:Look = $null }
 }
@@ -550,9 +577,9 @@ Init-Smtc
 $nextPoll = 0; $fails = 0
 while (-not $Shared.stop) {
     $cmd = $null
-    while ($Shared.cmds.TryDequeue([ref]$cmd)) { Do-Command $cmd; $nextPoll = [Environment]::TickCount + 150 }
-    if ([Environment]::TickCount -ge $nextPoll) {
-        $nextPoll = [Environment]::TickCount + 500
+    while ($Shared.cmds.TryDequeue([ref]$cmd)) { Do-Command $cmd; $nextPoll = $Shared.clock.ElapsedMilliseconds + 150 }
+    if ($Shared.clock.ElapsedMilliseconds -ge $nextPoll) {
+        $nextPoll = $Shared.clock.ElapsedMilliseconds + 500
         try { Poll-Once; $fails = 0 }
         catch {
             $fails++
@@ -587,7 +614,7 @@ function Do-Action([string]$what) {
     if ($what -eq 'toggle' -and $script:Known) {
         $script:Playing = -not $script:Playing
         $el.Play.Content = [string][char]$(if ($script:Playing) { 0xE769 } else { 0xE768 })
-        $script:HoldUntil = [Environment]::TickCount + 1200
+        $script:HoldUntil = $Shared.clock.ElapsedMilliseconds + 1200
         Sync-Dance
         Sync-Glow
     }
@@ -951,6 +978,19 @@ function Animate-Press($zoom) {
 $Themes.player.bg = $Themes.graphite.bg; $Themes.player.card = $Themes.graphite.card; $Themes.player.hover = $Themes.graphite.hover
 $Themes.player.gold = $Themes.graphite.gold; $Themes.player.text = $Themes.graphite.text; $Themes.player.dim = $Themes.graphite.dim
 
+# The setting and both outbound dispatches use the same gate. A quick off/on
+# invalidates old results even when an HTTP task finished before cancellation.
+function Set-CoverLookup([bool]$enabled) {
+    [Threading.Monitor]::Enter($Shared.lookupGate)
+    try {
+        if ($enabled -eq $Shared.lookup) { return }
+        $Shared.lookup = $enabled
+        $Shared.lookupGeneration++
+        if (-not $enabled -and $Shared.lookupClient) {
+            try { $Shared.lookupClient.CancelPendingRequests() } catch { }
+        }
+    } finally { [Threading.Monitor]::Exit($Shared.lookupGate) }
+}
 function Apply-Layout {
     $z = $Sizes[[string]$Cfg.size]; if (-not $z) { $z = 1.0 }
     $el.Zoom.ScaleX = $z; $el.Zoom.ScaleY = $z
@@ -966,7 +1006,7 @@ function Apply-Layout {
     $el.Card.CornerRadius = New-Object System.Windows.CornerRadius $r
     $el.Cover.CornerRadius = New-Object System.Windows.CornerRadius ([Math]::Min(10, $r))
     $el.Card.BorderThickness = New-Object System.Windows.Thickness $(if ($Cfg.border) { 1 } else { 0 })
-    $Shared.lookup = [bool]$Cfg.lookupCovers
+    Set-CoverLookup ([bool]$Cfg.lookupCovers)
     Apply-BorderFx
     $script:MarqueeFor = $null
     $el.Artist.Visibility = $(if ($Cfg.showArtist) { 'Visible' } else { 'Collapsed' })
@@ -1145,10 +1185,10 @@ $Win.Add_MouseLeave({ $Win.Opacity = [double]$Cfg.idleOpacity })
 # drag it from ANYWHERE that is not a button (the buttons keep their clicks to themselves)
 # a double-click on the cover opens the full screen. (1.5 asked WPF for the click count, but the drag that
 # starts on the first click swallows it, so the second click never counted as a double-click: timed here.)
-$script:LastDown = 0
+$script:LastDown = -500
 $el.Card.Add_MouseLeftButtonDown({
-    $now = [Environment]::TickCount
-    if ($el.Cover.IsMouseOver -and ($now - $script:LastDown) -lt 450) { $script:LastDown = 0; Toggle-Stage; return }
+    $now = $Shared.clock.ElapsedMilliseconds
+    if ($el.Cover.IsMouseOver -and ($now - $script:LastDown) -lt 450) { $script:LastDown = -500; Toggle-Stage; return }
     $script:LastDown = $now
     if ($Cfg.locked) { return }
     try { $Win.DragMove() } catch { }
@@ -1169,7 +1209,7 @@ $el.Vol.Add_PreviewMouseWheel({
     $step = $(if ($e.Delta -gt 0) { 0.05 } else { -0.05 })
     $null = Vol-Set ([Math]::Round([Math]::Max(0.0, [Math]::Min(1.0, $v + $step)), 2))
     $null = Show-Vol
-    $script:VolMsgUntil = [Environment]::TickCount + 1600
+    $script:VolMsgUntil = $Shared.clock.ElapsedMilliseconds + 1600
     $el.Artist.Text = $script:VolMsg
 })
 # --- a clean volume slider (1.8.3): a thin line with a round knob. Drag it, click anywhere on it, or scroll. -----
@@ -1187,8 +1227,8 @@ function VolSlider-Set($g, [double]$x) {
     VolSlider-Show $g $x
     $script:VolDirty = $true
     # (1.8.7) for the log: how many mixer entries were set, and what has an entry (at most once every few seconds)
-    if ([Environment]::TickCount - $script:VolLogAt -gt 4000 -or [Environment]::TickCount -lt $script:VolLogAt) {
-        $script:VolLogAt = [Environment]::TickCount
+    if ($Shared.clock.ElapsedMilliseconds - $script:VolLogAt -gt 4000 -or $Shared.clock.ElapsedMilliseconds -lt $script:VolLogAt) {
+        $script:VolLogAt = $Shared.clock.ElapsedMilliseconds
         try { Log ("volume: set " + [int]($x * 100) + "% on $n mixer entr" + $(if ($n -eq 1) { 'y' } else { 'ies' }) + " for '" + [string]$script:Kind + "' (" + ((Vol-Names) -join ', ') + "). Programs with one: " + [NtStage.AppVolume]::List()) } catch { }
     }
 }
@@ -1225,7 +1265,7 @@ function Paint-VolPop {
 }
 function Toggle-VolPop {
     if ($script:VolPop -and $script:VolPop.IsOpen) { $script:VolPop.IsOpen = $false; return }
-    if ((Show-Vol) -lt 0) { $script:VolMsgUntil = [Environment]::TickCount + 1800; $el.Artist.Text = $script:VolMsg; return }
+    if ((Show-Vol) -lt 0) { $script:VolMsgUntil = $Shared.clock.ElapsedMilliseconds + 1800; $el.Artist.Text = $script:VolMsg; return }
     if (-not $script:VolPop) {
         $pop = New-Object System.Windows.Controls.Primitives.Popup
         $pop.PlacementTarget = $el.Vol; $pop.Placement = 'Top'; $pop.VerticalOffset = -8; $pop.HorizontalOffset = -70
@@ -1246,7 +1286,7 @@ function Toggle-VolPop {
         $script:VolPop = $pop; $script:VolPopSlider = $sl; $script:VolPopCard = $card; $script:VolPopMute = $mute
     }
     Paint-VolPop
-    $script:VolAway = [Environment]::TickCount
+    $script:VolAway = $Shared.clock.ElapsedMilliseconds
     $script:VolPop.IsOpen = $true
 }
 # (1.8.5) the pop-up was slow and awkward: a small slider now sits on the bar itself, right of the volume button.
@@ -1264,7 +1304,7 @@ $el.Vol.Add_Click({
     $n = Vol-Names
     if ($n) { try { $null = [NtStage.AppVolume]::SetMute($n, -not (Vol-Muted)) } catch { } }
     $null = Show-Vol
-    $script:VolMsgUntil = [Environment]::TickCount + 1600
+    $script:VolMsgUntil = $Shared.clock.ElapsedMilliseconds + 1600
     $el.Artist.Text = $script:VolMsg
 })
 $el.Vol.Add_MouseEnter({ $null = Show-Vol })
@@ -1353,7 +1393,7 @@ $Win.Add_Loaded({ Make-TaskButton })
 $script:PopUntil = 0
 function Want-Visible([bool]$playing) {
     if ($script:StageWin) { return $false }
-    if ([Environment]::TickCount -lt $script:PopUntil) { return $true }
+    if ($Shared.clock.ElapsedMilliseconds -lt $script:PopUntil) { return $true }
     if ($Cfg.hidden) { return $false }
     if ($Cfg.hideWhenIdle -and -not $playing) { return $false }
     return $true
@@ -1397,7 +1437,7 @@ function Set-Toggles($shuffle, [string]$repeat) {
 
 function Song-Changed([string]$song) {
     if ($script:LastSong -ne $null -and $song -ne $script:LastSong) {
-        if ($Cfg.popOnChange) { $script:PopUntil = [Environment]::TickCount + 5000 }
+        if ($Cfg.popOnChange) { $script:PopUntil = $Shared.clock.ElapsedMilliseconds + 5000 }
         Animate-NewSong
     }
     $script:LastSong = $song
@@ -1413,14 +1453,14 @@ $script:Clock = @{ key = ''; base = 0.0; at = 0; playing = $false; len = 0.0; st
 function Clock-Pos {
     $c = $script:Clock
     $p = $c.base
-    if ($c.playing) { $p += ([Environment]::TickCount - $c.at) / 1000.0 }
+    if ($c.playing) { $p += ($Shared.clock.ElapsedMilliseconds - $c.at) / 1000.0 }
     if ($c.len -gt 0) { $p = [Math]::Min($p, $c.len) }
     [Math]::Max(0.0, $p)
 }
 function Believable($pos, $len) { ($pos -ge 0) -and ($pos -lt 36000) -and ($len -le 0 -or $pos -le $len + 3) }
 function Update-Clock($st) {
     $c = $script:Clock
-    $now = [Environment]::TickCount
+    $now = $Shared.clock.ElapsedMilliseconds
     $len = 0.0
     if ($st.len -gt 0 -and $st.len -lt 36000) { $len = [double]$st.len }
     elseif ($Shared.extra -and $Shared.extra.key -eq $st.key -and $Shared.extra.len -gt 0) { $len = [double]$Shared.extra.len }
@@ -1465,10 +1505,10 @@ function Apply-State {
     $el.Source.Text = "$($Names[$st.kind])  -  $label"
     $el.Title.Text = $(if ($st.title) { $st.title } else { 'Unknown' })
     Update-Marquee
-    $el.Artist.Text = $(if ([Environment]::TickCount -lt $script:VolMsgUntil) { $script:VolMsg } elseif ($st.note) { $st.note } else { $st.artist })
+    $el.Artist.Text = $(if ($Shared.clock.ElapsedMilliseconds -lt $script:VolMsgUntil) { $script:VolMsg } elseif ($st.note) { $st.note } else { $st.artist })
     $script:Known = ($null -ne $st.playing)
     # right after you press play / pause, the player can take a moment to report it: keep what you pressed
-    if ([Environment]::TickCount -ge $script:HoldUntil) {
+    if ($Shared.clock.ElapsedMilliseconds -ge $script:HoldUntil) {
         $script:Playing = $(if ($script:Known) { [bool]$st.playing } else { $true })
     }
     if ($script:Known) {
@@ -1595,10 +1635,10 @@ $timer.Add_Tick({
         if (-not ($script:BarVol -and $script:BarVol.IsMouseCaptured)) { $script:VolDirty = $false; try { $null = Show-Vol } catch { } }
     }
     if ($script:VolPop -and $script:VolPop.IsOpen) {
-        if ($script:VolPopCard.IsMouseOver -or $el.Vol.IsMouseOver -or $script:VolPopSlider.IsMouseCaptured) { $script:VolAway = [Environment]::TickCount }
-        elseif (([Environment]::TickCount - $script:VolAway) -gt 1200) { $script:VolPop.IsOpen = $false }
+        if ($script:VolPopCard.IsMouseOver -or $el.Vol.IsMouseOver -or $script:VolPopSlider.IsMouseCaptured) { $script:VolAway = $Shared.clock.ElapsedMilliseconds }
+        elseif (($Shared.clock.ElapsedMilliseconds - $script:VolAway) -gt 1200) { $script:VolPop.IsOpen = $false }
     }
-    if ([Environment]::TickCount -lt $script:PopUntil -or $script:PopUntil -eq 0) { } else { $script:PopUntil = 0; Sync-Visible $script:Playing }
+    if ($Shared.clock.ElapsedMilliseconds -lt $script:PopUntil -or $script:PopUntil -eq 0) { } else { $script:PopUntil = 0; Sync-Visible $script:Playing }
     try { Apply-State } catch { Log "showing the player: $_" }
     if ($script:StageWin) { try { Sync-Stage } catch { if (-not $script:StageWarned) { $script:StageWarned = $true; Log "full screen: $_" } } }
 })
@@ -1815,7 +1855,7 @@ $script:StageIdle = $false
 $script:StageBg = 'A'
 $script:StageFade = $null
 $script:StageTextHidden = $false; $script:StageSongAt = 0
-$script:VolSyncAt = 0
+$script:VolSyncAt = -2000
 
 function Stage-Mode { switch ([string]$Cfg.fsViz) { 'mirror' { 1 } 'wave' { 2 } 'ring' { 3 } 'calm' { 4 } default { 0 } } }
 function Stage-ColorMode { switch ([string]$Cfg.fsColor) { 'cover' { 1 } 'rainbow' { 2 } 'white' { 3 } default { 0 } } }
@@ -2036,14 +2076,14 @@ function Open-Stage {
         })
         # (the buttons keep their own clicks, so a double-click on one of them does not close it)
         $St.Root.Add_MouseLeftButtonDown({ param($sender, $e) if ($e.ClickCount -ge 2) { Close-Stage } })
-        $sw.Add_MouseMove({ $script:StageMoved = [Environment]::TickCount })
+        $sw.Add_MouseMove({ $script:StageMoved = $Shared.clock.ElapsedMilliseconds })
         # closed some other way (Alt+F4): tidy up straight away
         $sw.Add_Closed({ if ($script:StageWin) { $script:StageWin = $null; Stage-Cleanup; $script:St = @{}; Sync-Visible $script:Playing } })
 
         $script:StageWin = $sw
         $script:StageArtKey = '-'
-        $script:StageOpened = [Environment]::TickCount
-        $script:StageMoved = [Environment]::TickCount
+        $script:StageOpened = $Shared.clock.ElapsedMilliseconds
+        $script:StageMoved = $Shared.clock.ElapsedMilliseconds
         $script:StageLogged = $false
         if ($script:StageOk) {
             try {
@@ -2066,7 +2106,7 @@ function Open-Stage {
         $script:StageSong = $null
         $script:StageIdle = $false
         $script:StageTextHidden = $false
-        $script:StageSongAt = [Environment]::TickCount
+        $script:StageSongAt = $Shared.clock.ElapsedMilliseconds
         $script:StageWin = $sw
         Apply-StageLook
         Sync-Visible $script:Playing
@@ -2122,7 +2162,11 @@ function Close-Stage {
 }
 function Toggle-Stage { if ($script:StageWin) { Close-Stage } else { Open-Stage } }
 
-function Fmt-Time($sec) { '{0:m\:ss}' -f [TimeSpan]::FromSeconds([int][Math]::Max(0, $sec)) }
+function Fmt-Time($sec) {
+    $duration = [TimeSpan]::FromSeconds([Math]::Floor([Math]::Max(0.0, [double]$sec)))
+    if ($duration.TotalHours -ge 1) { return ('{0}:{1:mm\:ss}' -f [Math]::Floor($duration.TotalHours), $duration) }
+    return ('{0:m\:ss}' -f $duration)
+}
 
 # every tenth of a second while it is up: the song, the cover, the time; the controls and the pointer step
 # aside when the mouse has not moved for three seconds
@@ -2133,7 +2177,7 @@ function Sync-Stage {
     if ($song -ne $script:StageSong) {
         $first = ($null -eq $script:StageSong)
         $script:StageSong = $song
-        $script:StageSongAt = [Environment]::TickCount
+        $script:StageSongAt = $Shared.clock.ElapsedMilliseconds
         if ($Cfg.animations -and -not $first) {
             # the new song's name slides up into place
             $St.SongText.BeginAnimation([System.Windows.UIElement]::OpacityProperty, (Tween 0 1 650 (Ease-Out)))
@@ -2145,7 +2189,7 @@ function Sync-Stage {
     $St.SSource.Text = $el.Source.Text
     $St.SPlay.Content = $el.Play.Content
     if ($Cfg.fsClock) { $St.SClock.Text = [DateTime]::Now.ToString('h:mm') }
-    if (([Environment]::TickCount - $script:VolSyncAt) -gt 1500) { $script:VolSyncAt = [Environment]::TickCount; Stage-VolSync }
+    if (($Shared.clock.ElapsedMilliseconds - $script:VolSyncAt) -gt 1500) { $script:VolSyncAt = $Shared.clock.ElapsedMilliseconds; Stage-VolSync }
     $art = $Shared.art
     $key = $(if ($art -and $art.bytes) { [string]$art.key + '|' + [string]$art.sig + '|' + $art.bytes.Length } else { '' })
     if ($key -ne $script:StageArtKey) { $script:StageArtKey = $key; Stage-Art $art }
@@ -2162,7 +2206,7 @@ function Sync-Stage {
         $St.SPos.Text = ''; $St.SLen.Text = ''
         if ($script:Viz) { $script:Viz.SetProgress(0.0, 0.0, $false) } else { $St.SProg.Width = 0 }
     }
-    $idle = ([Environment]::TickCount - $script:StageMoved) -gt 3000
+    $idle = ($Shared.clock.ElapsedMilliseconds - $script:StageMoved) -gt 3000
     if ($idle -ne $script:StageIdle) {
         $script:StageIdle = $idle
         $want = $(if ($idle) { 0.0 } else { 1.0 })
@@ -2175,7 +2219,7 @@ function Sync-Stage {
     }
     # (1.8.4) the song's name and the time line fade away too, leaving only the effects. They come back when the
     # mouse moves, and for six seconds whenever a new song starts.
-    $hideText = [bool]($Cfg.fsFadeText -and $idle -and ([Environment]::TickCount - $script:StageSongAt) -gt 6000)
+    $hideText = [bool]($Cfg.fsFadeText -and $idle -and ($Shared.clock.ElapsedMilliseconds - $script:StageSongAt) -gt 6000)
     if ($hideText -ne $script:StageTextHidden) {
         $script:StageTextHidden = $hideText
         $want = $(if ($hideText) { 0.0 } else { 1.0 })
@@ -2185,18 +2229,18 @@ function Sync-Stage {
     }
     if ($script:Viz) { $script:Viz.Playing = [bool]$script:Playing }
     # (1.9.5) every 30 s in full screen: how smooth the visuals were, and how many big memory clean-ups .NET did
-    if ([string]$script:StageLogged -eq 'twice' -and $script:Viz -and ([Environment]::TickCount - $script:StagePerfAt) -gt 30000) {
+    if ([string]$script:StageLogged -eq 'twice' -and $script:Viz -and ($Shared.clock.ElapsedMilliseconds - $script:StagePerfAt) -gt 30000) {
         $v = $script:Viz; $g2 = [GC]::CollectionCount(2)
         Log ("full screen, last 30 s: {0} frames, {1} more than 50 ms late (worst {2} ms), {3} big memory clean-ups" -f $v.Frames, $v.Slow, [int]($v.Worst * 1000), ($g2 - $script:StageG2))
-        $script:StagePerfAt = [Environment]::TickCount; $script:StageG2 = $g2; $v.Frames = 0; $v.Slow = 0; $v.Worst = 0
+        $script:StagePerfAt = $Shared.clock.ElapsedMilliseconds; $script:StageG2 = $g2; $v.Frames = 0; $v.Slow = 0; $v.Worst = 0
     }
-    if ($script:StageLogged -eq $true -and $script:StageOk -and ([Environment]::TickCount - $script:StageOpened) -gt 12000) {
+    if ($script:StageLogged -eq $true -and $script:StageOk -and ($Shared.clock.ElapsedMilliseconds - $script:StageOpened) -gt 12000) {
         $script:StageLogged = 'twice'
         Log ("full screen, 12 s in: sound reader = " + [NtStage.Audio]::Mode + '; ' + [NtStage.Audio]::Info)
-        $script:StagePerfAt = [Environment]::TickCount; $script:StageG2 = [GC]::CollectionCount(2)
+        $script:StagePerfAt = $Shared.clock.ElapsedMilliseconds; $script:StageG2 = [GC]::CollectionCount(2)
         if ($script:Viz) { $script:Viz.Frames = 0; $script:Viz.Slow = 0; $script:Viz.Worst = 0 }
     }
-    if (-not $script:StageLogged -and ([Environment]::TickCount - $script:StageOpened) -gt 2500) {
+    if (-not $script:StageLogged -and ($Shared.clock.ElapsedMilliseconds - $script:StageOpened) -gt 2500) {
         $script:StageLogged = $true
         if ($script:StageOk) {
             $why = [NtStage.Audio]::Error
@@ -2688,6 +2732,7 @@ $Win.Add_Closed({
     $timer.Stop()
     Publish-Bar $true
     $Shared.stop = $true
+    Set-CoverLookup $false
     if ($Tray) { try { $Tray.Visible = $false; $Tray.Dispose() } catch { } }
     if ($Hot) { $Hot.Dispose() }
     if ($script:SetWin) { $script:SetWin.Close() }
