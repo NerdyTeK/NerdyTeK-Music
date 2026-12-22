@@ -1,5 +1,11 @@
 # What's new
 
+## 2026-12-22: NerdyTeK Music 1.9.9
+
+- **Fixed: the line that shows how far the song is stayed at the start.** It moves along with the song now.
+- **A new icon of its own,** on the taskbar and by the clock.
+- Your settings are kept.
+
 ## 2026-12-21: NerdyTeK Music 1.9.8
 
 - **Fixed: the bar could stop after your PC had been on for about 25 days.** The song and time froze until you restarted the app. It keeps going now.

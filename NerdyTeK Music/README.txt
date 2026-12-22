@@ -1,9 +1,14 @@
-NerdyTeK Music  v1.9.8                             made by TeK / NerdyTeK
+NerdyTeK Music  v1.9.9                             made by TeK / NerdyTeK
 ==========================================================================
 A small music bar that floats on top of World of Warcraft, so you never
 have to tab out. It drives the player you already use - Spotify, Apple
 Music (the PC app) or VLC - so your own playlists stay where they are.
 A little dude with headphones dances on it while your music plays.
+
+NEW IN 1.9.9
+  - Fixed: the line that shows how far the song is stayed at the start.
+    It moves along with the song now.
+  - A new icon of its own, on the taskbar and by the clock.
 
 NEW IN 1.9.8
   - Fixed: after your PC had been on for about 25 days, the bar could

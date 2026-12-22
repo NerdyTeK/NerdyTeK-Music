@@ -23,7 +23,7 @@ $Dir = Join-Path $env:APPDATA 'NerdyTeK'
 if (-not (Test-Path $Dir)) { New-Item -ItemType Directory -Path $Dir | Out-Null }
 $LogFile = Join-Path $Dir 'music.log'
 $CfgFile = Join-Path $Dir 'music.json'
-$Version = '1.9.8'
+$Version = '1.9.9'
 $MediaDir = Join-Path $PSScriptRoot 'Media'
 
 function Log([string]$msg) {
@@ -1537,7 +1537,8 @@ function Draw-Progress {
     $pos = Clock-Pos
     $el.Head.Visibility = $(if ($Cfg.animations) { 'Visible' } else { 'Collapsed' })
     if ($c.len -gt 0) {
-        $f = [Math]::Max(0, [Math]::Min(1, $pos / $c.len))
+        # (1.9.9) 0.0 and 1.0, not 0 and 1: with whole numbers PowerShell rounds the answer, and the line never moved
+        $f = [Math]::Max(0.0, [Math]::Min(1.0, $pos / $c.len))
         $w = $full * $f
         $el.Progress.Opacity = 1
         $el.ProgressRow.ToolTip = ('{0:m\:ss} / {1:m\:ss}' -f [TimeSpan]::FromSeconds([int]$pos), [TimeSpan]::FromSeconds([int]$c.len))
@@ -2200,7 +2201,7 @@ function Sync-Stage {
         $St.SLen.Text = $(if ($c.len -gt 0) { Fmt-Time $c.len } else { '' })
         # the line itself is drawn every frame by the visuals, so it glides instead of stepping
         if ($script:Viz) { $script:Viz.SetProgress([double]$pos, [double]$c.len, [bool]($script:Playing -and $c.playing)) }
-        elseif ($c.len -gt 0) { $St.SProg.Width = $St.SProgRow.Width * [Math]::Max(0, [Math]::Min(1, $pos / $c.len)) }
+        elseif ($c.len -gt 0) { $St.SProg.Width = $St.SProgRow.Width * [Math]::Max(0.0, [Math]::Min(1.0, $pos / $c.len)) }
         else { $St.SProg.Width = 0 }
     } else {
         $St.SPos.Text = ''; $St.SLen.Text = ''
