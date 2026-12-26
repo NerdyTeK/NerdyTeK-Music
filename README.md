@@ -3,7 +3,7 @@
 <h1 align="center">NerdyTeK Music</h1>
 
 <p align="center">▶ <a href="https://youtu.be/2jPUFPE1hp8"><b>Watch the full guide to all three audio apps (5 min)</b></a></p>
-<p align="center"><a href="https://youtu.be/2jPUFPE1hp8?t=14">Jump to NerdyTeK Music</a> · <a href="https://youtu.be/GKbp9LlBJrc">33-second film</a> · <a href="https://youtube.com/shorts/0D9K0Fo5xUQ">Short</a></p>
+<p align="center"><a href="https://youtu.be/2jPUFPE1hp8?t=14">Jump to NerdyTeK Music</a> · <a href="https://youtu.be/GKbp9LlBJrc">33-second film</a> · <a href="https://youtube.com/shorts/WygQFlbVdt0">Short</a></p>
 
 <p align="center">A small now-playing bar for Windows that floats on top of your game,<br>so you never have to tab out to skip a song.</p>
 
